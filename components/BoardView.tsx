@@ -313,6 +313,34 @@ const AnnouncementStrip: React.FC<{ items: { id: string; text: string }[]; large
   );
 };
 
+// Panonun alt satiri: solda DersTimeTable imzasi, sagda gelistiricinin diger ucretsiz
+// egitim uygulamalari sirayla doner. Okul pencereden digerlerini kapatabilir (showApps).
+const OTHER_APPS = [
+  { name: 'Zeka Ustası', text: '33 akıl oyunu, sınıfça oynanan okul modu', url: 'zeka.ozarik.org' },
+  { name: 'Fen İstasyonu', text: '5–8. sınıf etkileşimli fen ve sanal deneyler', url: 'fen.ozarik.org' },
+  { name: 'İlk Sözüm', text: 'otizm ve okul öncesi için kavram ve iletişim kartları', url: 'ilksozumotizm.netlify.app' },
+];
+
+const BoardFooter: React.FC<{ showApps: boolean }> = ({ showApps }) => {
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    if (!showApps) return;
+    const id = window.setInterval(() => setIndex(i => (i + 1) % OTHER_APPS.length), 15000);
+    return () => window.clearInterval(id);
+  }, [showApps]);
+  const app = OTHER_APPS[index];
+  return (
+    <footer className="-mt-[0.4vw] flex items-center justify-between gap-[2vw] text-[0.85vw] text-sky-100/60 shrink-0">
+      <span className="truncate">Ders programı ve pano: <b className="text-sky-50/80">DersTimeTable</b> · idare.ozarik.org</span>
+      {showApps && (
+        <span key={app.name} className="board-rise truncate text-right">
+          Ücretsiz: <b className="text-sky-50/80">{app.name}</b> — {app.text} · {app.url}
+        </span>
+      )}
+    </footer>
+  );
+};
+
 const FullscreenButton: React.FC = () => {
   const [visible, setVisible] = useState(true);
   useEffect(() => {
@@ -504,6 +532,7 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
     <div className="board-bg h-screen w-screen overflow-hidden text-white p-[1.6vw] flex flex-col gap-[1.2vw] select-none" style={{ fontFamily: 'Inter, system-ui, sans-serif' }}>
       {header}
       {children}
+      <BoardFooter showApps={config.showApps !== false} />
       <FullscreenButton />
     </div>
   );

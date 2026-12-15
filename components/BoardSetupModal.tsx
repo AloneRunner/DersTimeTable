@@ -51,6 +51,7 @@ const normalizeConfig = (raw: Partial<BoardConfig> | null | undefined, hours: nu
     bells: raw.bells,
     fridayBells: Array.isArray(raw.fridayBells) && raw.fridayBells.length > 0 ? raw.fridayBells : null,
     announcements: Array.isArray(raw.announcements) ? raw.announcements : [],
+    showApps: raw.showApps !== false,
   };
 };
 
@@ -479,6 +480,16 @@ export const BoardSetupModal: React.FC<Props> = ({
               + Duyuru ekle
             </button>
           </section>
+
+          <label className="flex items-start gap-2 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={config.showApps !== false}
+              onChange={e => setConfig(prev => ({ ...prev, showApps: e.target.checked }))}
+            />
+            <span>Panonun alt satırında geliştiricinin diğer ücretsiz eğitim uygulamaları da (Zeka Ustası, Fen İstasyonu, İlk Sözüm) sırayla görünsün.</span>
+          </label>
 
           <section className="border-t pt-4">
             {!schedule && (

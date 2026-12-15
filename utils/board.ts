@@ -21,6 +21,8 @@ export interface BoardConfig {
   /** Cuma saatleri farkliysa (or. uzun ogle arasi). Bos = hafta ici saatleri. */
   fridayBells?: BellSlot[] | null;
   announcements: BoardAnnouncement[];
+  /** Panonun altinda diger ucretsiz egitim uygulamalari donsun mu. Tanimsiz = evet. */
+  showApps?: boolean;
 }
 
 export interface BellGeneratorParams {
