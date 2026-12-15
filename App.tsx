@@ -35,6 +35,7 @@ import { PreflightOverview } from './components/PreflightOverview';
 import { isEmptyOrStarterData, loadLocalWorkspace, saveLocalWorkspace } from './utils/localWorkspace';
 import { planMove } from './utils/moveValidation';
 import { TeacherChangeModal, type TeacherChangePayload } from './components/TeacherChangeModal';
+import { BoardSetupModal } from './components/BoardSetupModal';
 import type { TeacherChangeTarget } from './utils/teacherChange';
 import { recordAppOpen, recordSignIn, recordSolve } from './services/usageClient';
 import GoogleSignInButton from './components/GoogleSignInButton';
@@ -1590,6 +1591,7 @@ const App: React.FC = () => {
     const [showTeacherActualLoad, setShowTeacherActualLoad] = useState<boolean>(false);
     const [showHeatmapPanel, setShowHeatmapPanel] = useState<boolean>(false);
     const [showDutyWarnings, setShowDutyWarnings] = useState<boolean>(false);
+    const [boardModalOpen, setBoardModalOpen] = useState<boolean>(false);
     const [showDutyCoverage, setShowDutyCoverage] = useState<boolean>(false);
 
 
@@ -4026,6 +4028,15 @@ Ek süre istememin sebebi:
                                         PDF indir
                                     </button>
                                 </div>
+                                {sessionToken && activeSchoolId && (
+                                    <button
+                                        onClick={() => setBoardModalOpen(true)}
+                                        className="px-2 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-50 rounded-md border border-indigo-200"
+                                        title="Öğretmenler odası / koridor tahtası için canlı pano: zil saatleri, kim hangi sınıfta, nöbetçiler, duyurular"
+                                    >
+                                        Okul Panosu
+                                    </button>
+                                )}
                                 <button onClick={handleSaveSchedule} className="flex items-center gap-1 px-2 py-1.5 text-sm font-medium text-sky-700 hover:text-sky-800 hover:bg-sky-50 rounded-md border border-sky-200" title="Bu programı Kayıtlı Program Versiyonları listesine kaydet"><SaveIcon className="w-5 h-5" /><span>Kaydet</span></button>
                                 <button onClick={handleExportSchedule} className="p-2 text-slate-500 hover:text-sky-600 hover:bg-slate-100 rounded-full" title="Programı ve Verileri İndir"><DownloadIcon className="w-5 h-5" /></button>
                                 <button onClick={handlePrint} className="p-2 text-slate-500 hover:text-sky-600 hover:bg-slate-100 rounded-full" title="Yazdır"><PrintIcon className="w-5 h-5" /></button>
@@ -4138,6 +4149,18 @@ Ek süre istememin sebebi:
             >
                 {renderModalContent()}
             </Modal>
+
+            <BoardSetupModal
+                isOpen={boardModalOpen}
+                onClose={() => setBoardModalOpen(false)}
+                sessionToken={sessionToken}
+                schoolId={activeSchoolId}
+                schoolName={effectivePrintInfo.schoolName}
+                schedule={schedule}
+                data={data}
+                substitutionAssignments={substitutionAssignments}
+                maxDailyHours={maxDailyHours}
+            />
 
             {/* CP-SAT Help Modal */}
             <Modal isOpen={cpHelpOpen} onClose={()=>setCpHelpOpen(false)} title="CP-SAT Ayar Açıklamaları">

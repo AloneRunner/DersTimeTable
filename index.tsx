@@ -18,6 +18,22 @@ if (isAdminRoute) {
   document.head.appendChild(robots);
 }
 
+// /pano/<kod>: ogretmenler odasi / koridor tahtasinda giris istemeyen canli pano.
+// ?ekran=koridor ile ogrencilere donuk sade gorunum acilir.
+const BoardView = React.lazy(() => import('./components/BoardView'));
+const boardMatch = /^\/pano\/([a-z0-9]{6,32})\/?$/i.exec(window.location.pathname);
+const boardToken = boardMatch ? boardMatch[1].toLowerCase() : null;
+const boardMode: 'teachers' | 'corridor' =
+  new URLSearchParams(window.location.search).get('ekran') === 'koridor' ? 'corridor' : 'teachers';
+if (boardToken) {
+  document.getElementById('hakkinda')?.remove();
+  document.title = 'Okul Panosu';
+  const robots = document.createElement('meta');
+  robots.name = 'robots';
+  robots.content = 'noindex, nofollow';
+  document.head.appendChild(robots);
+}
+
 const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error("Could not find root element to mount to");
@@ -27,7 +43,11 @@ const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
     <ErrorBoundary>
-      {isAdminRoute ? (
+      {boardToken ? (
+        <React.Suspense fallback={<div style={{ height: '100vh', background: '#0b1530' }} />}>
+          <BoardView token={boardToken} mode={boardMode} />
+        </React.Suspense>
+      ) : isAdminRoute ? (
         <React.Suspense fallback={<p style={{ padding: 24 }}>Yükleniyor…</p>}>
           <AdminStats />
         </React.Suspense>
