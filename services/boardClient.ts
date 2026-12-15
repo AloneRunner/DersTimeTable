@@ -98,3 +98,67 @@ export async function fetchPublicBoard(token: string, etag: string | null): Prom
   const payload = (await response.json()) as PublicBoardPayload;
   return { status: 'ok', payload, etag: response.headers.get('ETag'), serverTime };
 }
+
+// --- Eslestirme: tahtaya link yazmadan baglama ---------------------------------
+
+export type BoardMode = 'teachers' | 'corridor';
+
+const PAIRED_KEY = 'ozarik.board.paired';
+
+/** Bu tahtanin bagli oldugu pano; /pano acilinca dogrudan oraya gidilir. */
+export const loadPairedBoard = (): { token: string; mode: BoardMode } | null => {
+  try {
+    const raw = window.localStorage.getItem(PAIRED_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed.token === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+export const savePairedBoard = (token: string, mode: BoardMode) => {
+  try { window.localStorage.setItem(PAIRED_KEY, JSON.stringify({ token, mode })); } catch { /* yok */ }
+};
+
+export const clearPairedBoard = () => {
+  try { window.localStorage.removeItem(PAIRED_KEY); } catch { /* yok */ }
+};
+
+export const boardPath = (token: string, mode: BoardMode) =>
+  `/pano/${token}${mode === 'corridor' ? '?ekran=koridor' : ''}`;
+
+/** Telefonla okutulacak adres: uygulama acilir, giris yapilinca kod hazir gelir. */
+export const pairingUrl = (code: string): string => {
+  const origin = /^https?:/.test(window.location.origin) && !/localhost|127\.0\.0\.1/.test(window.location.origin)
+    ? window.location.origin
+    : ((import.meta as any).env?.DEV ? window.location.origin : 'https://idare.ozarik.org');
+  return `${origin}/?pano=${encodeURIComponent(code)}`;
+};
+
+export async function startPairing(): Promise<{ code: string; secret: string; expiresAt: string }> {
+  const response = await fetch(`${API_BASE}/api/board/pair/start`, { method: 'POST', cache: 'no-store' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+export type PairStatus = { status: 'waiting' } | { status: 'paired'; token: string; mode: BoardMode } | { status: 'expired' };
+
+export async function getPairingStatus(code: string, secret: string): Promise<PairStatus> {
+  const response = await fetch(
+    `${API_BASE}/api/board/pair/${encodeURIComponent(code)}?secret=${encodeURIComponent(secret)}`,
+    { cache: 'no-store' },
+  );
+  if (response.status === 404) return { status: 'expired' };
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function claimPairing(sessionToken: string, schoolId: number, code: string, mode: BoardMode): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/board/pair/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+    body: JSON.stringify({ school_id: schoolId, code, mode }),
+  });
+  if (response.status === 404) throw new Error('Kod bulunamadı ya da süresi doldu. Tahtadaki güncel kodu yazın.');
+  if (!response.ok) throw await readError(response, 'Tahta bağlanamadı.');
+}

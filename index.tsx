@@ -21,11 +21,15 @@ if (isAdminRoute) {
 // /pano/<kod>: ogretmenler odasi / koridor tahtasinda giris istemeyen canli pano.
 // ?ekran=koridor ile ogrencilere donuk sade gorunum acilir.
 const BoardView = React.lazy(() => import('./components/BoardView'));
+const BoardPairView = React.lazy(() => import('./components/BoardPairView'));
+// /pano (kodsuz): tahtayi QR/kodla baglama ekrani; daha once baglandiysa dogrudan panoya gider.
+const isBoardPairRoute = /^\/pano\/?$/i.test(window.location.pathname);
+const boardForceNew = new URLSearchParams(window.location.search).get('yeni') === '1';
 const boardMatch = /^\/pano\/([a-z0-9]{6,32})\/?$/i.exec(window.location.pathname);
 const boardToken = boardMatch ? boardMatch[1].toLowerCase() : null;
 const boardMode: 'teachers' | 'corridor' =
   new URLSearchParams(window.location.search).get('ekran') === 'koridor' ? 'corridor' : 'teachers';
-if (boardToken) {
+if (boardToken || isBoardPairRoute) {
   document.getElementById('hakkinda')?.remove();
   document.title = 'Okul Panosu';
   const robots = document.createElement('meta');
@@ -43,8 +47,12 @@ const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
     <ErrorBoundary>
-      {boardToken ? (
-        <React.Suspense fallback={<div style={{ height: '100vh', background: '#0b1530' }} />}>
+      {isBoardPairRoute ? (
+        <React.Suspense fallback={<div className="board-bg" style={{ height: '100vh' }} />}>
+          <BoardPairView forceNew={boardForceNew} />
+        </React.Suspense>
+      ) : boardToken ? (
+        <React.Suspense fallback={<div className="board-bg" style={{ height: '100vh' }} />}>
           <BoardView token={boardToken} mode={boardMode} />
         </React.Suspense>
       ) : isAdminRoute ? (

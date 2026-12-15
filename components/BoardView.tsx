@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { fetchPublicBoard } from '../services/boardClient';
+import { clearPairedBoard, fetchPublicBoard, savePairedBoard } from '../services/boardClient';
 import {
   activeAnnouncements,
   activeHourRange,
@@ -148,6 +148,8 @@ interface PhaseView {
   range: string;
   bell: string;
   progress: number | null;
+  /** Son 2 dakika: kutu nabiz gibi atar. */
+  urgent: boolean;
 }
 
 const describePhase = (phase: BoardPhase, secondsOfDay: number, lastHour: number | null): PhaseView => {
@@ -164,6 +166,7 @@ const describePhase = (phase: BoardPhase, secondsOfDay: number, lastHour: number
         range: `${formatTime(phase.startedAt)} – ${formatTime(phase.endsAt)}`,
         bell: isLast ? `Çıkış zili: ${formatTime(phase.endsAt)}` : `Teneffüs zili: ${formatTime(phase.endsAt)}`,
         progress: (nowMin - phase.startedAt) / Math.max(1, phase.endsAt - phase.startedAt),
+        urgent: left <= 2,
       };
     }
     case 'break': {
@@ -176,6 +179,7 @@ const describePhase = (phase: BoardPhase, secondsOfDay: number, lastHour: number
         range: `${formatTime(phase.since)} – ${formatTime(phase.startsAt)}`,
         bell: `Ders zili: ${formatTime(phase.startsAt)}`,
         progress: (nowMin - phase.since) / Math.max(1, phase.startsAt - phase.since),
+        urgent: left <= 2,
       };
     }
     case 'beforeSchool': {
@@ -188,14 +192,15 @@ const describePhase = (phase: BoardPhase, secondsOfDay: number, lastHour: number
         range: '',
         bell: `Ders zili: ${formatTime(phase.startsAt)}`,
         progress: null,
+        urgent: left <= 2,
       };
     }
     case 'afterSchool':
-      return { label: 'DERSLER BİTTİ', tone: 'calm', big: '', sub: 'İyi akşamlar', range: '', bell: '', progress: null };
+      return { label: 'DERSLER BİTTİ', tone: 'calm', big: '', sub: 'İyi akşamlar', range: '', bell: '', progress: null, urgent: false };
     case 'weekend':
-      return { label: 'İYİ HAFTA SONLARI', tone: 'calm', big: '', sub: '', range: '', bell: '', progress: null };
+      return { label: 'İYİ HAFTA SONLARI', tone: 'calm', big: '', sub: '', range: '', bell: '', progress: null, urgent: false };
     default:
-      return { label: 'BUGÜN DERS YOK', tone: 'calm', big: '', sub: '', range: '', bell: '', progress: null };
+      return { label: 'BUGÜN DERS YOK', tone: 'calm', big: '', sub: '', range: '', bell: '', progress: null, urgent: false };
   }
 };
 
@@ -214,29 +219,20 @@ const TONE_BAR: Record<PhaseView['tone'], string> = {
 };
 
 const Panel: React.FC<{ title?: React.ReactNode; className?: string; children: React.ReactNode }> = ({ title, className = '', children }) => (
-  <section className={`rounded-[1.2vw] bg-white/[0.06] ring-1 ring-white/10 p-[1.2vw] flex flex-col min-h-0 ${className}`}>
+  <section className={`rounded-[1.2vw] bg-white/[0.08] ring-1 ring-white/15 shadow-lg shadow-black/10 backdrop-blur-sm p-[1.2vw] flex flex-col min-h-0 ${className}`}>
     {title && <h2 className="text-[1.05vw] font-bold tracking-[0.12em] text-sky-200/90 uppercase mb-[0.8vw]">{title}</h2>}
     {children}
   </section>
 );
 
 const Message: React.FC<{ title: string; text?: string }> = ({ title, text }) => (
-  <div className="h-screen w-screen flex flex-col items-center justify-center bg-[#0b1530] text-white text-center p-8">
+  <div className="board-bg h-screen w-screen flex flex-col items-center justify-center text-white text-center p-8">
     <div className="text-[3vw] font-bold">{title}</div>
     {text && <div className="mt-4 text-[1.5vw] text-slate-300 max-w-[60vw]">{text}</div>}
   </div>
 );
 
 const SCROLL_PX_PER_SECOND = 28;
-const SCROLL_STYLE_ID = 'board-scroll-keyframes';
-const ensureScrollKeyframes = () => {
-  if (document.getElementById(SCROLL_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = SCROLL_STYLE_ID;
-  style.textContent = '@keyframes board-scroll { from { transform: translateY(0); } to { transform: translateY(-50%); } }';
-  document.head.appendChild(style);
-};
-
 /**
  * Icerigi kutuya sigdirir. Okuldan okula sinif/ogretmen sayisi, tahtadan tahtaya
  * ekran boyu degistigi icin once yaziyi kucultur; okunabilir alt sinira (minPx)
@@ -262,7 +258,6 @@ const FitBox: React.FC<{ maxPx: number; minPx: number; fitKey: string; className
         el.style.fontSize = `${size}px`;
       }
       const overflow = first.offsetHeight > el.clientHeight + 1;
-      if (overflow) ensureScrollKeyframes();
       setScrollSeconds(overflow ? Math.max(8, first.offsetHeight / SCROLL_PX_PER_SECOND) : null);
     };
     fit();
@@ -283,7 +278,7 @@ const FitBox: React.FC<{ maxPx: number; minPx: number; fitKey: string; className
 const StatusChips: React.FC<{ items: TeacherStatus[]; tone: string; noteClass?: string }> = ({ items, tone, noteClass = 'opacity-70' }) => (
   <div className="flex flex-wrap gap-[0.4em]">
     {items.map(t => (
-      <span key={t.teacherId} className={`rounded-full px-[0.7em] py-[0.15em] font-semibold ring-1 ${tone}`}>
+      <span key={t.teacherId} className={`whitespace-nowrap rounded-full px-[0.7em] py-[0.15em] font-semibold ring-1 ${tone}`}>
         {t.name}
         {t.note && <span className={`ml-[0.35em] font-normal text-[0.85em] ${noteClass}`}>{t.note}</span>}
       </span>
@@ -381,9 +376,15 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
     document.body.style.cursor = 'default';
   }, []);
 
+  // Bu tarayici bu panoyu hatirlasin: tahta /pano adresini acinca dogrudan buraya gelir.
+  useEffect(() => {
+    if (state === 'ready' && payload && !preview) savePairedBoard(token, mode);
+    if (state === 'not-found') clearPairedBoard();
+  }, [state, payload, token, mode, preview]);
+
   if (state === 'loading') return <Message title="Pano yükleniyor…" />;
   if (state === 'not-found') {
-    return <Message title="Bu pano bağlantısı geçersiz" text="Bağlantı yenilenmiş olabilir. Okul idaresinden yeni pano bağlantısını isteyin." />;
+    return <Message title="Bu pano bağlantısı geçersiz" text="Bağlantı yenilenmiş olabilir. Tahtayı yeniden bağlamak için idare.ozarik.org/pano adresini açın." />;
   }
   if (state === 'error' || !payload) {
     return <Message title="Panoya ulaşılamadı" text="İnternet bağlantısını kontrol edin. Pano bir dakika içinde yeniden denenecek." />;
@@ -419,9 +420,12 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
       </div>
       <div className="text-right shrink-0">
         <div className="font-extrabold tabular-nums leading-none text-white" style={{ fontSize: mode === 'corridor' ? '7vw' : '4.6vw' }}>
-          {hh}:{mm}
+          {hh}<span className="board-colon">:</span>{mm}
         </div>
-        <div className="text-[1.1vw] text-slate-300 mt-[0.4vw]">{dateText}</div>
+        <div className="text-[1.1vw] text-slate-200 mt-[0.4vw] flex items-center justify-end gap-[0.5vw]">
+          <span className={`board-live-dot inline-block w-[0.6vw] h-[0.6vw] rounded-full ${offline ? 'bg-amber-300' : 'bg-emerald-400'}`} />
+          {dateText}
+        </div>
       </div>
     </header>
   );
@@ -429,7 +433,7 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
   const phaseCard = (
     <Panel className="justify-center">
       <div className="flex items-center gap-[2vw] flex-wrap">
-        <span className={`rounded-[0.8vw] px-[1.4vw] py-[0.5vw] font-extrabold ring-1 ${TONE_PILL[view.tone]}`} style={{ fontSize: mode === 'corridor' ? '4vw' : '2.6vw' }}>
+        <span className={`rounded-[0.8vw] px-[1.4vw] py-[0.5vw] font-extrabold ring-1 ${TONE_PILL[view.tone]} ${view.urgent ? 'board-urgent' : ''}`} style={{ fontSize: mode === 'corridor' ? '4vw' : '2.6vw' }}>
           {view.label}
         </span>
         {view.big && (
@@ -448,7 +452,25 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
       </div>
       {view.progress !== null && (
         <div className="mt-[0.8vw] h-[0.45vw] rounded-full bg-white/10 overflow-hidden">
-          <div className={`h-full ${TONE_BAR[view.tone]}`} style={{ width: `${Math.min(100, Math.max(0, view.progress * 100))}%` }} />
+          <div className={`h-full board-shimmer ${TONE_BAR[view.tone]}`} style={{ width: `${Math.min(100, Math.max(0, view.progress * 100))}%` }} />
+        </div>
+      )}
+      {mode === 'corridor' && range && day <= 4 && (
+        <div className="mt-[2vw] flex flex-wrap gap-[0.6vw]">
+          {bells.slice(Math.min(range.first, bells.length - 1), Math.min(range.last, bells.length - 1) + 1).map((b, i) => {
+            const h = Math.min(range.first, bells.length - 1) + i;
+            const active = focus === h;
+            const past = (parseTime(b.end) ?? 0) * 60 <= clock.seconds;
+            return (
+              <div
+                key={h}
+                className={`rounded-[0.7vw] px-[0.9vw] py-[0.4vw] text-center ring-1 ${active ? 'bg-white/25 ring-white/60' : past ? 'bg-white/5 ring-white/10 opacity-50' : 'bg-white/10 ring-white/20'}`}
+              >
+                <div className="text-[1vw] font-bold text-sky-100">{h + 1}. ders</div>
+                <div className="text-[1.2vw] tabular-nums">{b.start}–{b.end}</div>
+              </div>
+            );
+          })}
         </div>
       )}
     </Panel>
@@ -465,7 +487,7 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
               <div className="shrink-0 w-[6em] truncate text-slate-300 text-[0.9em]">{group.place}</div>
               <div className="flex flex-wrap gap-[0.4em]">
                 {group.teachers.map(t => (
-                  <span key={`${t.name}-${t.hour}`} className="rounded-full bg-sky-400/15 ring-1 ring-sky-300/30 px-[0.7em] py-[0.1em] font-semibold">
+                  <span key={`${t.name}-${t.hour}`} className="whitespace-nowrap rounded-full bg-sky-400/15 ring-1 ring-sky-300/30 px-[0.7em] py-[0.1em] font-semibold">
                     {t.name}
                     {t.hour >= 0 && <span className="ml-[0.35em] font-normal opacity-70 text-[0.85em]">{t.hour + 1}. saat</span>}
                   </span>
@@ -479,7 +501,7 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
   );
 
   const shell = (children: React.ReactNode) => (
-    <div className="h-screen w-screen overflow-hidden bg-gradient-to-br from-[#0b1530] via-[#10224a] to-[#0d1a3a] text-white p-[1.6vw] flex flex-col gap-[1.2vw] select-none" style={{ fontFamily: 'Inter, system-ui, sans-serif' }}>
+    <div className="board-bg h-screen w-screen overflow-hidden text-white p-[1.6vw] flex flex-col gap-[1.2vw] select-none" style={{ fontFamily: 'Inter, system-ui, sans-serif' }}>
       {header}
       {children}
       <FullscreenButton />
@@ -519,7 +541,7 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
   const done = byKind('done');
   const later = byKind('later');
   const absent = byKind('absent');
-  const columns = rows.length > 30 ? 3 : rows.length > 10 ? 2 : 1;
+  const columns = rows.length > 36 ? 3 : rows.length > 14 ? 2 : 1;
   const perColumn = Math.ceil(rows.length / columns) || 1;
   const statusKey = `${focus}-${statuses.length}-${inRoom.length}-${done.length}-${later.length}`;
   const focusTitle = focus === null
@@ -544,8 +566,8 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
             ) : (
               <FitBox maxPx={3.4 * vh} minPx={2.1 * vh} fitKey={`${focus}-${rows.length}-${columns}`}>
                 <div className="grid gap-x-[1.4em] content-start grid-flow-col" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${perColumn}, auto)` }}>
-                  {rows.map(r => (
-                    <div key={r.classroomId} className="grid grid-cols-[4.2em_1fr_auto] items-baseline gap-[0.6em] border-b border-white/10 py-[0.2em]">
+                  {rows.map((r, i) => (
+                    <div key={`${focus}-${r.classroomId}`} className="board-rise grid grid-cols-[4.2em_1fr_auto] items-baseline gap-[0.6em] border-b border-white/10 py-[0.2em]" style={{ animationDelay: `${Math.min(i, 30) * 40}ms` }}>
                       <span className="font-extrabold text-sky-100 truncate">{r.classroomName}</span>
                       <span className={`truncate font-semibold ${r.substituted ? 'text-amber-200' : ''}`}>
                         {r.teacherNames.join(', ')}
@@ -559,7 +581,7 @@ export const BoardView: React.FC<{ token: string; mode: 'teachers' | 'corridor' 
             )}
           </Panel>
           <Panel title={`${focus + 1}. derse göre öğretmenler`}>
-            <FitBox maxPx={2.4 * vh} minPx={1.6 * vh} fitKey={statusKey}>
+            <FitBox key={`s-${focus}`} maxPx={2.4 * vh} minPx={1.6 * vh} fitKey={statusKey} className="board-rise">
               <StatusGroup title="DERSTE" count={inLesson.length} titleClass="text-slate-200" badgeClass="bg-white/15">
                 <StatusChips items={inLesson} tone="bg-sky-400/15 ring-sky-300/30" />
               </StatusGroup>

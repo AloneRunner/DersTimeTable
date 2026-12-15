@@ -1497,6 +1497,15 @@ const App: React.FC = () => {
         setShowBudgetNotice(false);
         try { window.localStorage.setItem('ozarik.notice.budget.v1', 'ok'); } catch { /* gizli pencere: yalnız bu oturumda kapanır */ }
     };
+    // Yenilikler duyurusu: yeni surum notu; "Kapat" denene kadar en ustte durur.
+    const NEWS_NOTICE_KEY = 'ozarik.notice.news.2026-12';
+    const [showNewsNotice, setShowNewsNotice] = useState<boolean>(() => {
+        try { return window.localStorage.getItem(NEWS_NOTICE_KEY) !== 'ok'; } catch { return true; }
+    });
+    const dismissNewsNotice = () => {
+        setShowNewsNotice(false);
+        try { window.localStorage.setItem(NEWS_NOTICE_KEY, 'ok'); } catch { /* gizli pencere */ }
+    };
     const refreshSolveQuota = useCallback(() => { void fetchSolveQuota().then(setSolveQuota); }, []);
     useEffect(() => { refreshSolveQuota(); }, [refreshSolveQuota]);
     // CP-SAT (server) optional preferences – off by default; enable via simple toggles
@@ -1592,6 +1601,26 @@ const App: React.FC = () => {
     const [showHeatmapPanel, setShowHeatmapPanel] = useState<boolean>(false);
     const [showDutyWarnings, setShowDutyWarnings] = useState<boolean>(false);
     const [boardModalOpen, setBoardModalOpen] = useState<boolean>(false);
+    // Tahtadaki QR telefon kamerasiyla okutulunca uygulama /?pano=KOD ile acilir;
+    // giris yapilip okul secilince Okul Panosu penceresi kod hazir halde acilir.
+    const [pendingPairCode, setPendingPairCode] = useState<string | null>(() => {
+        try {
+            const code = new URLSearchParams(window.location.search).get('pano');
+            return code ? code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || null : null;
+        } catch { return null; }
+    });
+    const [boardPairCode, setBoardPairCode] = useState<string | null>(null);
+    useEffect(() => {
+        if (!pendingPairCode || !sessionToken || !activeSchoolId) return;
+        setBoardPairCode(pendingPairCode);
+        setBoardModalOpen(true);
+        setPendingPairCode(null);
+        try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('pano');
+            window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+        } catch { /* yok */ }
+    }, [pendingPairCode, sessionToken, activeSchoolId]);
     const [showDutyCoverage, setShowDutyCoverage] = useState<boolean>(false);
 
 
@@ -3316,6 +3345,42 @@ Ek süre istememin sebebi:
                 </div>
             </div>
         )}
+            {showNewsNotice && (
+                <div className="no-print mb-4 rounded-lg border border-indigo-200 bg-gradient-to-r from-indigo-50 to-sky-50 px-4 py-3 text-sm text-slate-800">
+                    <div className="flex items-start gap-3">
+                        <div className="flex-1">
+                            <div className="font-semibold text-indigo-800">Yenilikler</div>
+                            <ul className="mt-1 list-disc space-y-1 pl-5">
+                                <li>
+                                    <strong>Okul Panosu:</strong> öğretmenler odasındaki akıllı tahtada ya da koridor ekranında canlı pano.
+                                    Şu an hangi ders, zile kaç dakika kaldı, hangi sınıfta kim var, nöbetçiler ve duyurular.
+                                    Tahtada <strong>idare.ozarik.org/pano</strong> adresini açıp telefonla QR okutmanız yeterli.
+                                </li>
+                                <li><strong>Öğretmen değiştirme:</strong> dönem ortasında öğretmeni değişen dersi, programı baştan oluşturmadan güncelleyin (programda derse tıklayın).</li>
+                                <li><strong>Program koruması:</strong> kaydedilmemiş program yeniden oluştururken sorulmadan silinmez, otomatik kopyası alınır.</li>
+                            </ul>
+                        </div>
+                        <div className="flex shrink-0 flex-col gap-2">
+                            {sessionToken && activeSchoolId && (
+                                <button
+                                    type="button"
+                                    onClick={() => setBoardModalOpen(true)}
+                                    className="rounded bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
+                                >
+                                    Okul Panosu
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={dismissNewsNotice}
+                                className="rounded border border-indigo-200 bg-white px-3 py-1 text-xs font-medium text-indigo-800 hover:bg-indigo-50"
+                            >
+                                Kapat
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
             {showBudgetNotice && (
                 <div className="no-print mb-4 flex items-start gap-3 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
                     <p className="flex-1">
@@ -3457,6 +3522,16 @@ Ek süre istememin sebebi:
                             </div>
                         )}
                     </>
+                )}
+                {sessionToken && activeSchoolId && (
+                    <button
+                        type="button"
+                        onClick={() => setBoardModalOpen(true)}
+                        className={`mt-2 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 font-medium text-indigo-700 hover:bg-indigo-100 ${isSmallScreen ? 'px-3 py-2 text-sm' : 'px-2 py-1 text-xs'}`}
+                        title="Öğretmenler odası / koridor tahtası için canlı pano"
+                    >
+                        Okul Panosu · Tahtayı bağla
+                    </button>
                 )}
                 {schoolOptions.length > 0 && (
                     <div
@@ -4152,7 +4227,8 @@ Ek süre istememin sebebi:
 
             <BoardSetupModal
                 isOpen={boardModalOpen}
-                onClose={() => setBoardModalOpen(false)}
+                onClose={() => { setBoardModalOpen(false); setBoardPairCode(null); }}
+                initialPairCode={boardPairCode}
                 sessionToken={sessionToken}
                 schoolId={activeSchoolId}
                 schoolName={effectivePrintInfo.schoolName}

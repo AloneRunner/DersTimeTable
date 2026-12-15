@@ -38,5 +38,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Okul Panosu: tahtadaki eslestirme QR kodunu okutmak icin. Goruntu cihazdan cikmaz. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="com.android.vending.BILLING" />
 </manifest>

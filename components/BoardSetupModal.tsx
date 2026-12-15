@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Modal } from './Modal';
 import type { Schedule, SubstitutionAssignment, TimetableData } from '../types';
-import { boardUrl, getBoard, publishBoard, rotateBoardToken } from '../services/boardClient';
+import { boardUrl, claimPairing, getBoard, publishBoard, rotateBoardToken, type BoardMode } from '../services/boardClient';
+import { BoardQrScanner } from './BoardQrScanner';
 import {
   createDefaultBoardConfig,
   DEFAULT_BELL_PARAMS,
@@ -26,6 +27,8 @@ interface Props {
   data: TimetableData;
   substitutionAssignments: SubstitutionAssignment[];
   maxDailyHours: number;
+  /** Telefonla tahtadaki QR okutulunca gelen eslestirme kodu. */
+  initialPairCode?: string | null;
 }
 
 const TARGET_LABELS: Record<AnnouncementTarget, string> = {
@@ -151,7 +154,7 @@ const BellEditor: React.FC<{
 };
 
 export const BoardSetupModal: React.FC<Props> = ({
-  isOpen, onClose, sessionToken, schoolId, schoolName, schedule, data, substitutionAssignments, maxDailyHours,
+  isOpen, onClose, sessionToken, schoolId, schoolName, schedule, data, substitutionAssignments, maxDailyHours, initialPairCode,
 }) => {
   const [loadState, setLoadState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -162,6 +165,24 @@ export const BoardSetupModal: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [pairCode, setPairCode] = useState('');
+  const [pairMode, setPairMode] = useState<BoardMode>('teachers');
+  const [pairing, setPairing] = useState(false);
+  const [pairNotice, setPairNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [scanning, setScanning] = useState(false);
+
+  useEffect(() => {
+    if (isOpen && initialPairCode) {
+      setPairCode(initialPairCode.toUpperCase());
+      setPairNotice({ kind: 'ok', text: 'Tahtanın kodu geldi. Ne göstereceğini seçip “Tahtayı bağla”ya basın.' });
+    }
+  }, [isOpen, initialPairCode]);
+
+  const onScanned = useCallback((code: string) => {
+    setScanning(false);
+    setPairCode(code);
+    setPairNotice({ kind: 'ok', text: 'QR okundu. Ne göstereceğini seçip “Tahtayı bağla”ya basın.' });
+  }, []);
 
   useEffect(() => {
     if (!isOpen || !sessionToken || !schoolId) return;
@@ -246,6 +267,30 @@ export const BoardSetupModal: React.FC<Props> = ({
     }
   };
 
+  const handlePair = async () => {
+    const code = pairCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length !== 6) {
+      setPairNotice({ kind: 'error', text: 'Tahtadaki 6 haneli kodu yazın.' });
+      return;
+    }
+    setPairing(true);
+    setPairNotice(null);
+    try {
+      await claimPairing(sessionToken, schoolId, code, pairMode);
+      setPairCode('');
+      setPairNotice({
+        kind: 'ok',
+        text: publishedAt
+          ? 'Tahta bağlandı, birkaç saniye içinde pano açılır.'
+          : 'Tahta bağlandı. Panoda ders bilgisi görünmesi için aşağıdan programı panoya gönderin.',
+      });
+    } catch (err) {
+      setPairNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Tahta bağlanamadı.' });
+    } finally {
+      setPairing(false);
+    }
+  };
+
   const handleRotate = async () => {
     if (!window.confirm('Yeni bağlantı oluşturulursa eski bağlantıyla açık olan tahtalar çalışmayı bırakır. Devam edilsin mi?')) return;
     try {
@@ -270,12 +315,54 @@ export const BoardSetupModal: React.FC<Props> = ({
         <div className="space-y-6 text-slate-700">
           <p className="text-sm text-slate-600">
             Öğretmenler odasındaki akıllı tahtada ya da koridor ekranında açık duran canlı pano: şu an hangi ders,
-            zile kaç dakika kaldı, hangi sınıfta kim var, nöbetçiler ve duyurular. Tahtada giriş yapmak gerekmez,
-            bağlantıyı tarayıcıda açıp tam ekran yapmanız yeterli.
+            zile kaç dakika kaldı, hangi sınıfta kim var, nöbetçiler ve duyurular. Tahtada giriş yapmak gerekmez.
           </p>
 
           <section>
-            <h4 className="font-semibold text-slate-800 mb-2">1. Pano bağlantıları</h4>
+            <h4 className="font-semibold text-slate-800 mb-1">1. Tahtayı bağla</h4>
+            <p className="text-xs text-slate-500 mb-2">
+              Tahtanın tarayıcısında <b>idare.ozarik.org/pano</b> adresini açın. Ekranda çıkan QR'ı telefonla okutun ya da 6 haneli kodu buraya yazın.
+              Tahta bunu hatırlar; bir dahaki sefere aynı adresi açmak yeterli.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={pairCode}
+                onChange={e => setPairCode(e.target.value.toUpperCase())}
+                placeholder="6 haneli kod"
+                maxLength={7}
+                className={`${inputCls} w-36 font-mono tracking-widest uppercase placeholder:normal-case placeholder:tracking-normal placeholder:font-sans`}
+              />
+              <select value={pairMode} onChange={e => setPairMode(e.target.value as BoardMode)} className={inputCls}>
+                <option value="teachers">Öğretmenler odası</option>
+                <option value="corridor">Koridor</option>
+              </select>
+              <button
+                type="button"
+                onClick={handlePair}
+                disabled={pairing}
+                className="rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {pairing ? 'Bağlanıyor…' : 'Tahtayı bağla'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setScanning(v => !v)}
+                className="rounded-md border border-indigo-300 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-50"
+              >
+                {scanning ? 'Kamerayı kapat' : 'QR okut'}
+              </button>
+            </div>
+            {scanning && (
+              <div className="mt-2">
+                <BoardQrScanner onCode={onScanned} onClose={() => setScanning(false)} />
+              </div>
+            )}
+            {pairNotice && (
+              <p className={`mt-2 text-sm ${pairNotice.kind === 'ok' ? 'text-emerald-700' : 'text-red-600'}`}>{pairNotice.text}</p>
+            )}
+            <details className="mt-3">
+              <summary className="cursor-pointer text-xs text-slate-500 hover:text-slate-700">Bağlantıyı elle açmak isterseniz</summary>
+              <div className="mt-2">
             <div className="space-y-2">
               {[
                 { key: 'room', label: 'Öğretmenler odası', hint: 'Kim derste, kim odada; sınıf sınıf öğretmenler', url: roomUrl },
@@ -303,6 +390,8 @@ export const BoardSetupModal: React.FC<Props> = ({
                 Bağlantıyı yenile (eski bağlantı çalışmaz olur)
               </button>
             </div>
+              </div>
+            </details>
           </section>
 
           <section>

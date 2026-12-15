@@ -331,7 +331,7 @@ export const teacherStatusesAt = (
 
   const onDutyToday = new Set(
     (payload.duties || [])
-      .filter(d => d.dayIndex === day && (d.hourIndex === -1 || d.hourIndex === focus))
+      .filter(d => d.dayIndex === day && isBoardDuty(d) && (d.hourIndex === -1 || d.hourIndex === focus))
       .map(d => d.teacherId),
   );
 
@@ -376,6 +376,13 @@ export const teacherStatusesAt = (
   return result.sort((a, b) => collator.compare(a.name, b.name));
 };
 
+/**
+ * "Ek Gorev" sekmesine nobet disinda gorevler de (kulup, rehberlik...) yazilabilir.
+ * Panoda nobetci sayilanlar: tum gun isaretli olanlar ya da adinda "nobet" gecenler.
+ */
+export const isBoardDuty = (d: { name?: string; hourIndex: number }): boolean =>
+  d.hourIndex === -1 || /n[öo]bet/.test((d.name || '').toLocaleLowerCase('tr'));
+
 export interface DutyGroup {
   place: string;
   teachers: { name: string; hour: number }[];
@@ -385,7 +392,7 @@ export interface DutyGroup {
 export const todaysDuties = (payload: PublicBoardPayload, day: number): DutyGroup[] => {
   const groups = new Map<string, DutyGroup>();
   for (const d of payload.duties || []) {
-    if (d.dayIndex !== day) continue;
+    if (d.dayIndex !== day || !isBoardDuty(d)) continue;
     const name = payload.teachers.find(t => t.id === d.teacherId)?.name;
     if (!name) continue;
     const place = (d.name || '').trim() || 'Nöbet';

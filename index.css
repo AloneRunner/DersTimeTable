@@ -13,3 +13,31 @@ html, body {
 }
 
 /* Print helpers can live here later if needed. */
+
+/* ---- Okul Panosu (/pano): tahtada haftalarca acik kalan ekranin hafif hareketleri ---- */
+.board-bg {
+  background: linear-gradient(120deg, #0a2a6e, #1646b8, #0d3a9c, #123f9e, #0a2a6e);
+  background-size: 320% 320%;
+  animation: board-bg-drift 45s ease-in-out infinite;
+}
+@keyframes board-bg-drift { 0%, 100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+.board-colon { animation: board-colon 2s ease-in-out infinite; }
+@keyframes board-colon { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.board-live-dot { animation: board-live 2.4s ease-in-out infinite; }
+@keyframes board-live { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.75); } }
+.board-rise { animation: board-rise 0.7s ease-out both; }
+@keyframes board-rise { from { opacity: 0; transform: translateY(0.7em); } to { opacity: 1; transform: none; } }
+.board-urgent { animation: board-urgent 1.6s ease-in-out infinite; }
+@keyframes board-urgent { 0%, 100% { box-shadow: 0 0 0 0 rgba(253, 224, 71, 0); } 50% { box-shadow: 0 0 0 0.6vw rgba(253, 224, 71, 0.35); } }
+.board-shimmer {
+  background-image: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.55) 50%, rgba(255, 255, 255, 0) 100%);
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  animation: board-shimmer 3s linear infinite;
+  transition: width 1s linear;
+}
+@keyframes board-shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+@keyframes board-scroll { from { transform: translateY(0); } to { transform: translateY(-50%); } }
+@media (prefers-reduced-motion: reduce) {
+  .board-bg, .board-colon, .board-live-dot, .board-rise, .board-urgent, .board-shimmer { animation: none; }
+}
