@@ -474,6 +474,11 @@ const App: React.FC = () => {
     const [googleLoginLoading, setGoogleLoginLoading] = useState<boolean>(false);
     const [onboardSchoolName, setOnboardSchoolName] = useState<string>('');
     const [onboardLoading, setOnboardLoading] = useState<boolean>(false);
+    // "Şimdilik geç": okulu olmayan kişi içeriyi gezer. Hiçbir kayıt açılmaz, sunucuya
+    // yazılmaz ve program oluşturulmaz; bunlar için önce okul adı istenir.
+    const [onboardSkipped, setOnboardSkipped] = useState<boolean>(false);
+    const [onboardReason, setOnboardReason] = useState<string | null>(null);
+    const needsSchoolRef = useRef<boolean>(false);
     const [showCodeLogin, setShowCodeLogin] = useState<boolean>(false);
     const [showPasswordLogin, setShowPasswordLogin] = useState<boolean>(false);
     const [passwordLoginEmail, setPasswordLoginEmail] = useState<string>('');
@@ -854,6 +859,11 @@ const App: React.FC = () => {
         setSessionError(null);
         setActiveSchoolId(null);
     }, [persistSessionToken]);
+
+    // Başka hesapla girilince okul penceresi yeniden sorulsun.
+    useEffect(() => {
+        if (!sessionToken) { setOnboardSkipped(false); setOnboardReason(null); }
+    }, [sessionToken]);
 
     const handleSignOut = useCallback(async () => {
         const saved = await flushCatalogSync();
@@ -1643,6 +1653,11 @@ const App: React.FC = () => {
         // Sunucunun deneme sonunda bildirdiği kalan süre. Ayrı sorgudan daha doğrudur:
         // veri parmak izine bağlı bütçeyi de içerir.
         let quotaAfter: SolveQuota | 'spent' | null = null;
+        if (needsSchoolRef.current) {
+            setOnboardReason('Program oluşturmak için önce okulunuzun adını yazın.');
+            setOnboardSkipped(false);
+            return;
+        }
         const relaxBlocks = forceRelax === true || relaxBlocksIfNeeded;
         // Hata kutusundaki "sınırı artırıp dene" düğmesi state güncellenmeden çağırır.
         const maxConsecNow = typeof maxConsecOverride === 'number' ? maxConsecOverride : defaultMaxConsec;
@@ -2642,6 +2657,7 @@ case 'duties':
     const needsSchoolOnboarding = Boolean(sessionInfo)
         && (sessionInfo?.schools?.length ?? 0) === 0
         && (sessionInfo?.user?.role ?? 'admin') !== 'teacher';
+    needsSchoolRef.current = needsSchoolOnboarding;
     const hasLocalWorkspaceData = !isEmptyOrStarterData(data);
     const activeSessionUser = sessionInfo?.user;
     const schoolOptions = sessionInfo?.schools ?? [];
@@ -3129,7 +3145,7 @@ Ek süre istememin sebebi:
                 </div>
             </div>
         )}
-        {(requiresWebAuth || needsSchoolOnboarding) && (
+        {(requiresWebAuth || (needsSchoolOnboarding && !onboardSkipped)) && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 px-4">
                 <div className="bg-white rounded-xl shadow-2xl px-6 py-6 w-full max-w-md space-y-5 max-h-[92vh] overflow-y-auto">
                     {needsSchoolOnboarding ? (
@@ -3140,6 +3156,9 @@ Ek süre istememin sebebi:
                                     Hoş geldiniz{sessionInfo?.user?.name ? `, ${sessionInfo.user.name}` : ''}. Verilerinizin buluta
                                     kaydedilmesi için okulunuzun adını yazın. Bu cihazda kayıtlı veriler varsa okulunuza aktarılır.
                                 </p>
+                                {onboardReason && (
+                                    <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">{onboardReason}</p>
+                                )}
                             </div>
                             <input
                                 type="text"
@@ -3158,6 +3177,14 @@ Ek süre istememin sebebi:
                                 className="w-full rounded-lg bg-sky-600 px-4 py-2 text-white font-medium shadow hover:bg-sky-700 disabled:opacity-60"
                             >
                                 {onboardLoading ? 'Kaydediliyor…' : 'Devam et'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { setOnboardSkipped(true); setOnboardReason(null); setSessionError(null); }}
+                                disabled={onboardLoading}
+                                className="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                            >
+                                Şimdilik geç, önce bir bakayım
                             </button>
                             <button
                                 type="button"
@@ -3412,6 +3439,18 @@ Ek süre istememin sebebi:
                             className={`text-red-600 ${isSmallScreen ? 'mt-1 inline-flex items-center text-sm font-medium' : 'ml-2 text-xs'}`}
                         >
                             Cikis
+                        </button>
+                    </div>
+                )}
+                {needsSchoolOnboarding && onboardSkipped && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                        <span>Şu an sadece bakıyorsunuz; yazdıklarınız kaydedilmez, sayfa kapanınca silinir.</span>
+                        <button
+                            type="button"
+                            onClick={() => setOnboardSkipped(false)}
+                            className="font-semibold underline"
+                        >
+                            Okulumu ekle
                         </button>
                     </div>
                 )}
