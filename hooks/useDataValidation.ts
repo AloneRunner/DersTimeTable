@@ -1,7 +1,7 @@
 
 import { useMemo } from 'react';
 import type { TimetableData, SchoolHours } from '../types';
-import { buildClassroomSummaries, buildDayCapacityShortages, buildTeacherCapacitySummaries, findDuplicateClassSubjects, normalizeLabel } from '../utils/dataDiagnostics';
+import { buildClassroomSummaries, buildDayCapacityShortages, buildHourCapacityShortages, buildTeacherCapacitySummaries, findDuplicateClassSubjects, normalizeLabel } from '../utils/dataDiagnostics';
 
 export interface ValidationError {
   id: string;
@@ -79,15 +79,27 @@ export const useDataValidation = (data: TimetableData, schoolHours: SchoolHours)
     const dayCapacityErrors: ValidationError[] = [];
     if (overflowingClasses.length === 0) {
       const dayNames = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma'];
-      buildDayCapacityShortages(data, schoolHours).forEach(({ dayIndex, demand, supply, absentTeachers }) => {
+      const shortDays = new Set<number>();
+      buildDayCapacityShortages(data, schoolHours).forEach(({ dayIndex, demand, supply, absentTeachers, presentTeachers }) => {
         const day = dayNames[dayIndex];
+        shortDays.add(dayIndex);
         dayCapacityErrors.push({
           id: `day:${dayIndex}`,
-          message: `Gün: ${day} - Sınıfların ${day} günü en az ${demand} ders saati dolu olmak zorunda, ama o gün müsait öğretmenler en fazla ${supply} saat ders verebiliyor (${demand - supply} saat açık).`
-            + (absentTeachers.length > 0 ? ` ${day} günü hiç müsait olmayanlar: ${absentTeachers.join(', ')}.` : '')
-            + ` Bu öğretmenlerden birine ${day} günü müsaitlik açın ya da bazı dersleri ${day} günü gelebilen öğretmenlere verin.`,
+          message: `${day} günü dersi olan ${presentTeachers} öğretmen okulda, ama sınıflar için en az ${demand} ders saati gerekiyor; bu öğretmenler en fazla ${supply} saat verebiliyor (${demand - supply} saat açık).`
+            + (absentTeachers.length > 0 ? ` ${day} günü kapalı olanlar: ${absentTeachers.join(', ')}.` : '')
+            + ` Birine ${day} günü müsaitlik açın ya da bazı dersleri o gün gelebilen öğretmenlere verin.`,
         });
       });
+      // Günü zaten yetmeyen gün için ayrıca saat saymak aynı sorunu iki kez söylemek olur.
+      buildHourCapacityShortages(data, schoolHours)
+        .filter(({ dayIndex }) => !shortDays.has(dayIndex))
+        .forEach(({ dayIndex, hours, demand, supply }) => {
+          const day = dayNames[dayIndex];
+          dayCapacityErrors.push({
+            id: `hour:${dayIndex}`,
+            message: `${day} günü ${hours.map(hour => `${hour + 1}.`).join(', ')} saatte öğretmen yetmiyor: aynı anda ${demand} sınıfın dolu olması gerekiyor, ama o saatte müsait öğretmenlerle en fazla ${supply} sınıfa ders verilebiliyor. Bu saatlerde bir öğretmene daha müsaitlik açın ya da o saatte müsait öğretmenlere bu sınıflardan ders verin.`,
+          });
+        });
     }
 
     const allErrors = [...unassignedSubjects, ...incompleteClasses, ...overflowingClasses, ...duplicateClassSubjects, ...teacherCapacityErrors, ...dayCapacityErrors];

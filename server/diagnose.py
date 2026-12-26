@@ -265,8 +265,113 @@ def gun_kapasitesi_acigi(data: Dict[str, Any], school_hours: Dict[str, List[int]
             if musait == 0 and mumkun[t['id']] > 0:
                 gelmeyen.append(str(t.get('name') or ''))
         if talep > arz:
-            return {'gun': _GUNLER[gun], 'talep': talep, 'arz': arz, 'gelmeyen': gelmeyen}
+            gelen = sum(1 for t in teachers if mumkun[t['id']] > 0) - len(gelmeyen)
+            return {'gun': _GUNLER[gun], 'talep': talep, 'arz': arz, 'gelmeyen': gelmeyen, 'gelen': gelen}
     return None
+
+
+def saat_kapasitesi_acigi(data: Dict[str, Any], school_hours: Dict[str, List[int]]) -> Optional[Dict[str, Any]]:
+    """Gunun toplami tutsa da tek bir SAAT imkansiz olabilir.
+
+    Haftasi tam dolu bir sinifta bos saat kalamaz; o saatte her dolu sinifa, derse
+    girebilen AYRI bir ogretmen gerekir (ikili eslestirme). Kesin imkansizligi bildirir.
+    utils/dataDiagnostics.ts icindeki buildHourCapacityShortages ile ayni hesaptir.
+    """
+    if data.get('lessonGroups'):
+        return None
+    teachers = data.get('teachers') or []
+    classrooms = {c['id']: c for c in (data.get('classrooms') or [])}
+    kimlikler = {t['id'] for t in teachers}
+    haftalik = {cid: 0 for cid in classrooms}
+    adaylar: Dict[str, set] = {cid: set() for cid in classrooms}
+    for s in data.get('subjects') or []:
+        saat = int(s.get('weeklyHours') or 0)
+        if saat <= 0:
+            continue
+        ad = _etiket(s.get('name'))
+        pinned_map = s.get('pinnedTeacherByClassroom') or {}
+        for cid in s.get('assignedClassIds') or []:
+            c = classrooms.get(cid)
+            if not c:
+                continue
+            haftalik[cid] += saat
+            gecerli = [tid for tid in (pinned_map.get(cid) or []) if tid in kimlikler]
+            if gecerli:
+                adaylar[cid].update(gecerli)
+                continue
+            for t in teachers:
+                if c.get('level') == 'Ortaokul' and not t.get('canTeachMiddleSchool', False):
+                    continue
+                if c.get('level') == 'Lise' and not t.get('canTeachHighSchool', False):
+                    continue
+                branslar = t.get('branches') or []
+                if branslar and ad not in {_etiket(b) for b in branslar}:
+                    continue
+                adaylar[cid].add(t['id'])
+
+    dolu = [cid for cid, c in classrooms.items()
+            if haftalik[cid] > 0 and haftalik[cid] >= sum(int(x) for x in (school_hours.get(c.get('level')) or []))]
+    for gun in range(5):
+        saatler: List[int] = []
+        gereken, mumkun = 0, 0
+        for saat_i in range(24):
+            siniflar = [cid for cid in dolu if saat_i < int((school_hours.get(classrooms[cid].get('level')) or [0] * 5)[gun])]
+            if not siniflar:
+                break
+            musait = {
+                t['id'] for t in teachers
+                if gun < len(t.get('availability') or []) and saat_i < len(t['availability'][gun]) and t['availability'][gun][saat_i]
+            }
+            eslesme: Dict[str, str] = {}
+
+            def yerlestir(cid: str, gorulen: set) -> bool:
+                for tid in adaylar[cid] & musait:
+                    if tid in gorulen:
+                        continue
+                    gorulen.add(tid)
+                    if tid not in eslesme or yerlestir(eslesme[tid], gorulen):
+                        eslesme[tid] = cid
+                        return True
+                return False
+
+            sayi = sum(1 for cid in siniflar if yerlestir(cid, set()))
+            if sayi < len(siniflar):
+                if not saatler:
+                    gereken, mumkun = len(siniflar), sayi
+                saatler.append(saat_i + 1)
+        if saatler:
+            return {'gun': _GUNLER[gun], 'saatler': saatler, 'gereken': gereken, 'mumkun': mumkun}
+    return None
+
+
+def musaitlik_onerisi(
+    data: Dict[str, Any], school_hours: Dict[str, List[int]], default_max_consec: Optional[int],
+    prefs: Dict[str, Any], seconds: int, teacher_ids: Optional[List[str]] = None,
+) -> Optional[str]:
+    """"Su ogretmene su gun su saati acin" diyebilmek icin en az degisiklikli programi arar."""
+    gercek = {t['id']: (t.get('availability') or [[]] * 5) for t in (data.get('teachers') or [])}
+    sonuc = solve_cp_sat(
+        _acik_musaitlik(data, teacher_ids), school_hours, seconds, default_max_consec=default_max_consec,
+        preferences=prefs, stop_at_first=True, availability_cost=gercek,
+    )
+    if not sonuc.get('schedule'):
+        return None
+    acilacak: Dict[Tuple[str, int], set] = {}
+    for gunler in sonuc['schedule'].values():
+        for d, gun in enumerate(gunler):
+            for h, ders in enumerate(gun):
+                for tid in ((ders or {}).get('teacherIds') or []):
+                    satir = gercek.get(tid, [[]] * 5)[d]
+                    if not (h < len(satir) and satir[h]):
+                        acilacak.setdefault((tid, d), set()).add(h + 1)
+    # Uzun liste oneri olmaktan cikar; o durumda genel cumle daha dogru.
+    if not acilacak or len(acilacak) > 6:
+        return None
+    parcalar = [
+        f"{_ogretmen_adi(data, tid)} → {_GUNLER[d]} {', '.join(f'{h}.' for h in sorted(saatler))} saat"
+        for (tid, d), saatler in sorted(acilacak.items(), key=lambda p: (p[0][1], p[0][0]))
+    ]
+    return '; '.join(parcalar)
 
 
 # ── Ana islev ────────────────────────────────────────────────────────────────
@@ -321,10 +426,21 @@ def diagnose_infeasible(
         denenen.append('day_capacity')
         gelmeyen = (f" {acik['gun']} günü hiç müsait olmayanlar: {', '.join(acik['gelmeyen'])}." if acik['gelmeyen'] else '')
         return bulundu('day_capacity', (
-            f"{acik['gun']} günü program kesin olarak oluşamaz: sınıfların o gün en az {acik['talep']} ders saati dolu "
+            f"{acik['gun']} günü okulda dersi olan {acik['gelen']} öğretmen var ve hocaları klonlayamıyoruz :) Sınıfların o gün en az {acik['talep']} ders saati dolu "
             f"olmak zorunda, ama o gün müsait öğretmenler en fazla {acik['arz']} saat ders verebiliyor "
             f"({acik['talep'] - acik['arz']} saat açık).{gelmeyen} Bu öğretmenlerden birine {acik['gun']} günü müsaitlik "
             f"açın ya da bazı dersleri {acik['gun']} günü gelebilen öğretmenlere verin."
+        ))
+
+    saat_acigi = saat_kapasitesi_acigi(data, school_hours)
+    if saat_acigi:
+        denenen.append('hour_capacity')
+        saatler = ', '.join(f'{h}.' for h in saat_acigi['saatler'])
+        return bulundu('hour_capacity', (
+            f"{saat_acigi['gun']} günü {saatler} saatte öğretmen yetmiyor ve hocaları klonlayamıyoruz :) Aynı anda "
+            f"{saat_acigi['gereken']} sınıfın dolu olması gerekiyor, ama o saatte müsait öğretmenlerle en fazla "
+            f"{saat_acigi['mumkun']} sınıfa ders verilebiliyor. {saat_acigi['gun']} günü bu saatlerde bir öğretmene daha "
+            "müsaitlik açın ya da o saatte müsait öğretmenlere bu sınıflardan ders verin."
         ))
 
     # 1) Art arda ders siniri. Once yalnizca BIR artirilir: kullaniciya "siniri kaldir"
@@ -415,6 +531,16 @@ def diagnose_infeasible(
 
     # 9) Ogretmen musaitligi. En genis gevsetme, bu yuzden EN SONDA.
     if dene('availability', _acik_musaitlik(data)):
+        # Somut oneri: "musaitlik acin" demek yetmiyor, kullanici hangi ogretmene hangi
+        # gunu acacagini deneme yanilmayla ariyordu (Aralik 2026: bir okul 36 deneme).
+        def oneri(ids: Optional[List[str]] = None) -> str:
+            if kalan() <= 4:
+                return ''
+            denenen.append('availability_suggestion')
+            metin = musaitlik_onerisi(
+                data, school_hours, default_max_consec, prefs, int(max(3, min(probe_seconds, kalan() - 1))), ids)
+            return f" Örneğin şu saatler açılınca program oluşuyor: {metin}." if metin else ''
+
         for teacher_id, _skor in _teacher_pressure(data)[:8]:
             if kalan() <= 3:
                 break
@@ -423,12 +549,12 @@ def diagnose_infeasible(
                 return bulundu('availability_teacher', (
                     f"{ad} adlı öğretmenin müsait saatleri açılırsa program oluşuyor. Bu öğretmenin "
                     "girdiği sınıfların boş saatleriyle müsaitliği çakışmıyor; bir gün daha müsait "
-                    "işaretlemek ya da derslerinden birini başka öğretmene vermek yeterli."
+                    "işaretlemek ya da derslerinden birini başka öğretmene vermek yeterli." + oneri([teacher_id])
                 ), ad)
         return bulundu('availability', (
             "Öğretmen müsaitlikleri açılırsa program oluşuyor. Tek bir öğretmen değil, birkaç "
             "öğretmenin müsait saatleri birlikte darlık yaratıyor. En dolu öğretmenlere bir gün daha "
-            "müsaitlik eklemeyi deneyin."
+            "müsaitlik eklemeyi deneyin." + oneri()
         ))
 
     return {

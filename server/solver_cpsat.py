@@ -18,7 +18,11 @@ def solve_cp_sat(
     default_max_consec: Optional[int] = None,
     preferences: Optional[Dict[str, Any]] = None,
     stop_at_first: bool = False,
+    availability_cost: Optional[Dict[str, List[List[bool]]]] = None,
 ) -> Dict[str, Any]:
+    # availability_cost: yalniz teshisin "en az degisiklik" onerisi icin. Ogretmenlerin
+    # GERCEK musaitligi; veri musaitlikler acilmis halde gelir ve amac, gercek
+    # musaitligin disina en az saat (ve en az yeni gun) tasan programi bulmaktir.
     teachers: List[Dict[str, Any]] = data.get('teachers', [])
     classrooms: List[Dict[str, Any]] = data.get('classrooms', [])
     subjects: List[Dict[str, Any]] = data.get('subjects', [])
@@ -455,6 +459,21 @@ def solve_cp_sat(
     W_GAP = teacher_gap_weight
     if not stop_at_first and (W_EDGE > 0 or W_NOGAP > 0 or W_GAP > 0):
         model.Minimize(W_EDGE * sum(edge_penalty) + W_NOGAP * sum(nogap_penalty) + W_GAP * sum(gap_penalty))
+    if availability_cost is not None:
+        tasan = []
+        yeni_gun: Dict[Tuple[str, int], Any] = {}
+        for (_cid, _sid, composite_tid, d, h), v in x.items():
+            for tid in combo_members.get(composite_tid, ()):
+                satir = (availability_cost.get(tid) or [[]] * 5)[d]
+                if h < len(satir) and satir[h]:
+                    continue
+                tasan.append(v)
+                if not any(satir):
+                    # Hic gelmedigi bir gunu acmak, geldigi gune saat eklemekten zordur.
+                    if (tid, d) not in yeni_gun:
+                        yeni_gun[(tid, d)] = model.NewBoolVar(f"yenigun_{tid}_{d}")
+                    model.Add(yeni_gun[(tid, d)] >= v)
+        model.Minimize(sum(tasan) + 4 * sum(yeni_gun.values()))
 
     status = solver.Solve(model)
     ended = time.time()

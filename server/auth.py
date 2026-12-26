@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import secrets
 import string
+import time
+from threading import Lock
 
 import bcrypt
 from datetime import datetime, timedelta, timezone
@@ -35,8 +37,46 @@ PASSWORD_MIN_LENGTH = 4
 PASSWORD_MAX_LENGTH = 32
 
 
+# Kod ve sifre denemelerine fren. Web kodu 6, ogretmen sifresi 4 haneli olabiliyor;
+# sinirsiz denemeyle bulunabilirler. Yalniz BASARISIZ denemeler sayilir ki ayni okul
+# aginin arkasindaki kullanicilar birbirini kilitlemesin.
+_FAIL_WINDOW = 15 * 60
+_FAIL_LIMIT = 20
+_fail_lock = Lock()
+_fail_hits: Dict[str, List[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = (request.headers.get('x-forwarded-for') or '').split(',')[0].strip()
+    return forwarded or (request.client.host if request.client else '') or 'unknown'
+
+
+def _check_login_throttle(*keys: str) -> None:
+    now = time.time()
+    with _fail_lock:
+        for key in keys:
+            recent = [t for t in _fail_hits.get(key, []) if now - t < _FAIL_WINDOW]
+            if recent:
+                _fail_hits[key] = recent
+            else:
+                _fail_hits.pop(key, None)
+            if len(recent) >= _FAIL_LIMIT:
+                raise HTTPException(status_code=429, detail='too-many-attempts', headers={'Retry-After': str(_FAIL_WINDOW)})
+
+
+def _note_login_failure(*keys: str) -> None:
+    now = time.time()
+    with _fail_lock:
+        for key in keys:
+            _fail_hits.setdefault(key, []).append(now)
+        if len(_fail_hits) > 5000:
+            for key in [k for k, v in _fail_hits.items() if now - v[-1] > _FAIL_WINDOW]:
+                _fail_hits.pop(key, None)
+
+
 class RequestCodePayload(BaseModel):
-    email: EmailStr
+    # Uc de okunmaz; eski istemciler gonderdigi icin kabul edilir.
+    email: Optional[str] = None
     name: Optional[str] = None
     school_id: Optional[int] = None
 
@@ -698,11 +738,15 @@ def _touch_last_seen(user_id: int) -> None:
 
 
 @router.post('/login-password', response_model=SessionResponse)
-def login_with_password(payload: PasswordLoginPayload) -> SessionResponse:
+def login_with_password(payload: PasswordLoginPayload, request: Request) -> SessionResponse:
+    fren = (f'ip:{_client_ip(request)}', f'mail:{payload.email.lower()}')
+    _check_login_throttle(*fren)
     user = _find_user_by_email(payload.email)
     if not user or not user.get('password_hash'):
+        _note_login_failure(*fren)
         raise HTTPException(status_code=401, detail='invalid-credentials')
     if not _verify_password(payload.password, user['password_hash']):
+        _note_login_failure(*fren)
         raise HTTPException(status_code=401, detail='invalid-credentials')
     memberships = _get_school_memberships(user['id'])
     if not memberships:
@@ -729,33 +773,29 @@ def login_with_password(payload: PasswordLoginPayload) -> SessionResponse:
 
 
 @router.post('/request-code', response_model=RequestCodeResponse)
-def request_code(payload: RequestCodePayload) -> RequestCodeResponse:
-    user = _upsert_user(payload.email, payload.name)
-    _attach_school(user['id'], payload.school_id, role=user.get('role') or 'admin')
+def request_code(payload: RequestCodePayload, request: Request) -> RequestCodeResponse:
+    """Telefonda oturumu acik kisiye, web'de girmesi icin tek kullanimlik kod verir.
+
+    Kod YALNIZ oturum sahibi icin uretilir. Eskiden oturum istenmiyordu ve govdeye
+    yazilan herhangi bir e-posta icin kod cevapta donuyordu; yani e-postayi bilen
+    herkes o hesaba girebiliyor, school_id yazan da o okula yonetici olarak
+    ekleniyordu. Govdedeki alanlar eski istemciler icin kabul edilir ama okunmaz.
+    """
+    user, memberships, _record = get_session_context(request)
 
     code = _generate_code()
     token = _generate_token()
     expires_at = _now() + timedelta(minutes=10)
-
-    metadata = {'school_id': payload.school_id}
     _insert_login_token(
         user['id'],
         token=token,
         code=code,
         purpose=CODE_PURPOSE,
         expires_at=expires_at,
-        metadata=metadata,
+        metadata={'login_method': 'code'},
     )
-
-    memberships = _get_school_memberships(user['id'])
-
-    return RequestCodeResponse(
-        code=code,
-        token=token,
-        expires_at=expires_at,
-        user=user,
-        schools=memberships,
-    )
+    user.pop('password_hash', None)
+    return RequestCodeResponse(code=code, token=token, expires_at=expires_at, user=user, schools=memberships)
 
 
 @router.post('/link-teacher')
@@ -890,7 +930,9 @@ def unlink_teacher(payload: UnlinkTeacherPayload, request: Request) -> Dict[str,
 
 
 @router.post('/verify', response_model=SessionResponse)
-def verify_code(payload: VerifyPayload) -> SessionResponse:
+def verify_code(payload: VerifyPayload, request: Request) -> SessionResponse:
+    fren = f'ip:{_client_ip(request)}'
+    _check_login_throttle(fren)
     code = payload.code.strip() if payload.code else None
     token = payload.token
     if not code and not token:
@@ -902,6 +944,7 @@ def verify_code(payload: VerifyPayload) -> SessionResponse:
     if record is None and token:
         record = _find_session(token)
     if record is None:
+        _note_login_failure(fren)
         raise HTTPException(status_code=404, detail='code-not-found')
 
     user = _get_user(record['user_id'])
@@ -1052,8 +1095,7 @@ MAX_SCHOOLS_PER_USER = 10
 def create_own_school(payload: CreateOwnSchoolPayload, request: Request) -> SessionResponse:
     """Oturum sahibi icin okul olusturur ve kullaniciyi okula yonetici olarak baglar.
 
-    Eski POST /api/schools ucu kimlik dogrulamasi istemiyor ve olusturani okula
-    baglamiyor; Android uygulamasi hala onu kullandigi icin dokunulmadi.
+    Eski POST /api/schools ucu artik oturum istiyor ve buraya yonleniyor.
     """
     user, memberships, record = get_session_context(request)
     name = ' '.join((payload.name or '').split())

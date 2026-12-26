@@ -40,7 +40,7 @@ _SOLVERS = {'cpsat', 'local'}
 _FAIL_REASONS = {
     'availability_teacher', 'availability', 'blocks', 'fixed', 'pinned_teacher',
     'daily_max', 'max_consec', 'weekly_max', 'not_same_day', 'same_day_split',
-    'gap_limit', 'unknown', 'day_capacity',
+    'gap_limit', 'unknown', 'day_capacity', 'hour_capacity',
     # Program uretimi baslamadan dusen beklenmeyen hata (istemci tarafi cokme).
     'crash',
     # Cozucu sureyi doldurdu, tesihs de engel bulamadi. Eskiden sebepsiz
@@ -338,57 +338,23 @@ def admin_railway_usage(x_admin_key: Optional[str] = Header(default=None)) -> Di
     }
 
 
-@router.get('/admin/solve-quota')
-def admin_solve_quota(x_admin_key: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    """Kisi basi cozucu sure butcesinin durumu: harcanan, kalan, ek sure, bekleyen istekler."""
-    _require_admin(x_admin_key)
-    import solve_quota  # yerel ice aktarma: dongusel bagimliligi onler
-
-    with psycopg.connect(DATABASE_URL) as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
-            rows = _all(cur, """
-                SELECT q.key, q.total, q.bonus, q.seconds_used, q.created_at, q.requested_at,
-                       q.last_solve_at, q.last_attempt, u.email,
-                       COALESCE(cardinality(q.name_hashes), 0) AS fingerprint_size,
-                       COALESCE((
-                         SELECT string_agg(DISTINCT s.name, ', ')
-                         FROM school_users su JOIN schools s ON s.id = su.school_id
-                         WHERE su.user_id = q.user_id
-                       ), '') AS schools
-                FROM solver_quota q
-                LEFT JOIN users u ON u.id = q.user_id
-                ORDER BY (q.requested_at IS NULL), q.requested_at DESC, q.seconds_used DESC, q.last_solve_at DESC NULLS LAST
-                LIMIT 60
-            """)
-    for row in rows:
-        # Once harcanan yuvarlanir, KALAN ondan turetilir. Ikisi ayri ayri asagi
-        # yuvarlandiginda "harcanan 0 sn, kalan 24 dk 59 sn" gibi toplami tutmayan
-        # satirlar cikiyordu (0,4 sn harcayan magaza robotunda goruldu).
-        used = int(round(float(row.get('seconds_used') or 0)))
-        row['seconds_used'] = used
-        row['base_left'] = int(max(0, round(solve_quota.base_left(used, row.get('created_at')))))
-    # Railway fatura baglantisinin durumu da ayni istekle gelsin: panelde ayri bir
-    # cagri yapmadan "baglandi mi, baglanmadiysa neden" gorulsun.
+def _railway_info() -> Dict[str, Any]:
+    """Panelde "baglandi mi, baglanmadiysa neden" gorulsun diye fatura baglantisinin durumu."""
     import railway_usage  # yerel ice aktarma: dongusel bagimliligi onler
 
     try:
-        rw = {
-            'tokenTanimli': railway_usage.enabled(),
-            'calismaAlani': railway_usage._workspace_id() if railway_usage.enabled() else None,
-            'durum': railway_usage.status(),
-            'ham': railway_usage.raw_usage() if railway_usage.enabled() else None,
-            'butceUsd': railway_usage.BUDGET_USD,
+        acik = railway_usage.enabled()
+        durum = railway_usage.status()
+        return {
+            'tokenTanimli': acik,
+            'calismaAlani': railway_usage._workspace_id() if acik else None,
+            'durum': durum,
+            'ham': railway_usage.raw_usage() if acik and not durum else None,
             'sonHata': railway_usage.son_hata.get('mesaj'),
             'sonYanit': railway_usage.son_hata.get('yanit'),
         }
     except Exception as err:  # pylint: disable=broad-except
-        rw = {'tokenTanimli': railway_usage.enabled(), 'hata': str(err)[:300]}
-    return {
-        'starterSeconds': solve_quota.STARTER_SECONDS,
-        'monthlySeconds': solve_quota.MONTHLY_SECONDS,
-        'rows': rows,
-        'railway': rw,
-    }
+        return {'tokenTanimli': railway_usage.enabled(), 'hata': str(err)[:300]}
 
 
 @router.post('/admin/solve-quota/grant')
@@ -406,6 +372,172 @@ def admin_grant_quota(payload: QuotaGrantPayload, x_admin_key: Optional[str] = H
     return {'ok': True, 'key': row[0], 'bonus': row[1]}
 
 
+# --- Kisiler (hesap + okul + sure tek satirda) -------------------------------
+
+
+def _people(cur: Any) -> Dict[str, Any]:
+    """Her kisi icin TEK satir: hesabi, okullari, denemeleri ve gecerli kalan suresi.
+
+    Panelde ayni kisi uc ayri tabloda, sure tablosunda ustelik uc ayri satirda
+    (hesap, cihaz, veri parmak izi) ve her tabloda baska sirada gorunuyordu; kimin
+    ne kadar hakki kaldigi ve kimin silindigi anlasilmiyordu.
+    """
+    import solve_quota  # yerel ice aktarma: dongusel bagimliligi onler
+
+    schools = {int(row['id']): row for row in _school_rows(cur)}
+    # Kayit olurken okula otomatik konan ornek (hooks/useTimetableData.ts): 1 ogretmen
+    # "Ali Yilmaz", 1 sinif, 1 ders. Buna "verisi var" demek yaniltiyordu.
+    baslangic = {int(r['id']) for r in _all(cur, """
+        SELECT t.school_id AS id
+        FROM school_teachers t
+        GROUP BY t.school_id
+        HAVING COUNT(*) = 1 AND MIN(t.teacher_key) = 't1' AND MIN(t.name) = 'Ali Yılmaz'
+    """)}
+    for sid, row in schools.items():
+        toplam = row['teachers'] + row['classrooms'] + row['subjects']
+        row['starter_only'] = sid in baslangic and row['classrooms'] <= 1 and row['subjects'] <= 1
+        row['empty'] = toplam == 0
+
+    users = _all(cur, """
+        WITH ev AS (
+          SELECT user_id,
+                 COUNT(*) FILTER (WHERE event = 'solve') AS solves,
+                 COUNT(*) FILTER (WHERE event = 'solve' AND detail->>'success' = 'true') AS solved,
+                 COUNT(*) FILTER (WHERE event = 'solve' AND detail->>'success' = 'false') AS failed,
+                 MAX(created_at) FILTER (WHERE event = 'solve') AS last_solve,
+                 MAX(created_at) AS last_event,
+                 array_agg(DISTINCT COALESCE(platform, 'web')) AS platforms
+          FROM usage_events
+          WHERE user_id IS NOT NULL
+          GROUP BY user_id
+        )
+        SELECT u.id, u.email, u.name, u.role, u.created_at,
+               GREATEST(u.last_seen_at, u.last_login_at, ev.last_event) AS last_seen,
+               COALESCE(ev.solves, 0) AS solves,
+               COALESCE(ev.solved, 0) AS solved,
+               COALESCE(ev.failed, 0) AS failed,
+               ev.last_solve,
+               COALESCE(ev.platforms, ARRAY[]::text[]) AS platforms,
+               COALESCE((SELECT array_agg(su.school_id ORDER BY su.school_id)
+                         FROM school_users su WHERE su.user_id = u.id), ARRAY[]::int[]) AS school_ids
+        FROM users u
+        LEFT JOIN ev ON ev.user_id = u.id
+        ORDER BY u.created_at DESC
+        LIMIT 5000
+    """)
+
+    quota = _all(cur, """
+        SELECT key, user_id, total, bonus, seconds_used, created_at, requested_at,
+               last_solve_at, last_attempt,
+               COALESCE(cardinality(name_hashes), 0) AS fingerprint_size
+        FROM solver_quota
+        ORDER BY last_solve_at DESC NULLS LAST
+    """)
+    kisi_satirlari: Dict[int, List[Dict[str, Any]]] = {}
+    hesapsiz: List[Dict[str, Any]] = []
+    for row in quota:
+        used = int(round(float(row.get('seconds_used') or 0)))
+        row['seconds_used'] = used
+        row['base_left'] = int(max(0, round(solve_quota.base_left(used, row.get('created_at')))))
+        row['kind'] = row['key'].split(':', 1)[0]
+        uid = int(row['key'][5:]) if row['kind'] == 'user' else row.get('user_id')
+        if uid is not None:
+            kisi_satirlari.setdefault(int(uid), []).append(row)
+        elif row['kind'] == 'device':
+            hesapsiz.append(row)
+
+    people: List[Dict[str, Any]] = []
+    for u in users:
+        rows = kisi_satirlari.get(int(u['id']), [])
+        hesap = next((r for r in rows if r['kind'] == 'user'), None)
+        # Sunucu her istekte hesap + o cihaz + o verinin EN AZ kalanini uygular
+        # (solve_quota._status). Son istekte kullanilan cihaz ve veri en yeni satirdir.
+        gecerli = [r for r in (
+            hesap,
+            next((r for r in rows if r['kind'] == 'device'), None),
+            next((r for r in rows if r['kind'] == 'school'), None),
+        ) if r]
+        muaf = (u['email'] or '').lower() in solve_quota.EXEMPT_EMAILS
+        people.append({
+            **u,
+            'schools': [schools[int(s)] for s in u['school_ids'] if int(s) in schools],
+            'exempt': muaf,
+            'base_left': min((r['base_left'] for r in gecerli), default=solve_quota.STARTER_SECONDS),
+            'bonus': int(hesap['bonus']) if hesap else 0,
+            'seconds_used': int(hesap['seconds_used']) if hesap else 0,
+            'requested_at': hesap['requested_at'] if hesap else None,
+            'last_attempt': hesap['last_attempt'] if hesap else None,
+            'quota_rows': rows,
+        })
+
+    return {
+        'starterSeconds': solve_quota.STARTER_SECONDS,
+        'monthlySeconds': solve_quota.MONTHLY_SECONDS,
+        'pool': solve_quota.pool_status(),
+        'people': people,
+        'orphanSchools': [s for s in schools.values() if not s['members']],
+        'anonymousDevices': hesapsiz[:50],
+    }
+
+
+@router.get('/admin/people')
+def admin_people(x_admin_key: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _require_admin(x_admin_key)
+    with psycopg.connect(DATABASE_URL) as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            sonuc = _people(cur)
+    return {**sonuc, 'railway': _railway_info()}
+
+
+class DeleteUserPayload(BaseModel):
+    # Panelde gorunen e-posta geri gonderilir; kimlikle uyusmazsa silinmez.
+    email: str = Field(min_length=3, max_length=320)
+
+
+@router.post('/admin/users/{user_id}/delete')
+def admin_delete_user(user_id: int, payload: DeleteUserPayload, x_admin_key: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    """Hesabi ve YALNIZ ona ait okullari kalici siler. Baska uyesi olan okul kalir.
+
+    Cihaz ve veri parmak izi satirlari durur (hesap bagi kopar): silinip yeniden
+    kaydolmak sure butcesini sifirlamasin.
+    """
+    _require_admin(x_admin_key)
+    import solve_quota  # yerel ice aktarma: dongusel bagimliligi onler
+
+    with psycopg.connect(DATABASE_URL) as conn:  # tek islem: hata olursa hicbir sey silinmez
+        with conn.cursor(row_factory=dict_row) as cur:
+            user = _one(cur, 'SELECT id, email FROM users WHERE id = %(id)s FOR UPDATE', {'id': user_id})
+            if not user:
+                raise HTTPException(status_code=404, detail='user-not-found')
+            if (user['email'] or '').lower() != payload.email.strip().lower():
+                raise HTTPException(status_code=409, detail='email-mismatch')
+            if (user['email'] or '').lower() in solve_quota.EXEMPT_EMAILS:
+                raise HTTPException(status_code=403, detail='protected-account')
+            silinecek = [int(r['school_id']) for r in _all(cur, """
+                SELECT su.school_id FROM school_users su
+                WHERE su.user_id = %(id)s
+                  AND NOT EXISTS (SELECT 1 FROM school_users o
+                                  WHERE o.school_id = su.school_id AND o.user_id <> %(id)s)
+            """, {'id': user_id})]
+            for school_id in silinecek:
+                _delete_school(cur, school_id)
+            cur.execute('DELETE FROM solver_quota WHERE key = %s', (f'user:{user_id}',))
+            cur.execute('DELETE FROM subscriptions WHERE user_id = %s', (str(user_id),))
+            cur.execute('DELETE FROM users WHERE id = %s', (user_id,))
+    logger.warning('admin-deleted-user id=%s schools=%s', user_id, silinecek)
+    return {'ok': True, 'userId': user_id, 'deletedSchoolIds': silinecek}
+
+
+def _delete_school(cur: Any, school_id: int) -> None:
+    # students/attendance tablolarinda kademeli silme yok, once onlar temizlenir.
+    cur.execute(
+        'DELETE FROM attendance WHERE student_id IN (SELECT id FROM students WHERE school_id = %s)',
+        (school_id,),
+    )
+    cur.execute('DELETE FROM students WHERE school_id = %s', (school_id,))
+    cur.execute('DELETE FROM schools WHERE id = %s', (school_id,))
+
+
 @router.delete('/admin/schools/{school_id}')
 def admin_delete_school(school_id: int, x_admin_key: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     """Okulu ve okula bagli tum verileri kalici olarak siler (yalniz uygulama sahibine).
@@ -420,12 +552,7 @@ def admin_delete_school(school_id: int, x_admin_key: Optional[str] = Header(defa
             rows = _school_rows(cur, school_id)
             if not rows:
                 raise HTTPException(status_code=404, detail='school-not-found')
-            cur.execute(
-                'DELETE FROM attendance WHERE student_id IN (SELECT id FROM students WHERE school_id = %s)',
-                (school_id,),
-            )
-            cur.execute('DELETE FROM students WHERE school_id = %s', (school_id,))
-            cur.execute('DELETE FROM schools WHERE id = %s', (school_id,))
+            _delete_school(cur, school_id)
     logger.warning('admin-deleted-school id=%s name=%s', school_id, rows[0].get('name'))
     return {'ok': True, 'deleted': rows[0]}
 
@@ -477,6 +604,16 @@ def _collect_stats(cur: Any) -> Dict[str, Any]:
           COUNT(*) FILTER (WHERE created_at > now() - interval '30 days') AS last_30d,
           COUNT(*) AS total,
           COUNT(*) FILTER (
+            WHERE created_at >= (date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s)
+              AND detail->>'success' = 'true'
+          ) AS solved_today,
+          COUNT(*) FILTER (
+            WHERE created_at > now() - interval '7 days' AND detail->>'success' = 'true'
+          ) AS solved_7d,
+          COUNT(*) FILTER (
+            WHERE created_at > now() - interval '30 days' AND detail->>'success' = 'true'
+          ) AS solved_30d,
+          COUNT(*) FILTER (
             WHERE created_at > now() - interval '30 days' AND detail->>'solver' = 'local'
           ) AS local_fallback_30d,
           COUNT(*) FILTER (
@@ -500,37 +637,6 @@ def _collect_stats(cur: Any) -> Dict[str, Any]:
         ORDER BY 2 DESC
     """)
 
-    # En cok deneyen cihazlar. Sunucu masrafinin kimden geldigini gormek icin;
-    # cihaz bir hesaba bagliysa e-postasi ve okulu da gelir.
-    top_solvers = _all(cur, """
-        WITH top AS (
-          SELECT device_id,
-                 COUNT(*) AS solves,
-                 COUNT(*) FILTER (WHERE detail->>'success' = 'false') AS failed,
-                 COUNT(*) FILTER (
-                   WHERE created_at >= (date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s)
-                 ) AS today,
-                 MAX(created_at) AS last_solve,
-                 MAX(user_id) AS user_id
-          FROM usage_events
-          WHERE event = 'solve'
-            AND created_at > now() - interval '30 days'
-          GROUP BY device_id
-          ORDER BY solves DESC
-          LIMIT 10
-        )
-        SELECT top.device_id, top.solves, top.failed, top.today, top.last_solve,
-               u.email,
-               COALESCE((
-                 SELECT string_agg(DISTINCT s.name, ', ')
-                 FROM school_users su JOIN schools s ON s.id = su.school_id
-                 WHERE su.user_id = top.user_id
-               ), '') AS schools
-        FROM top
-        LEFT JOIN users u ON u.id = top.user_id
-        ORDER BY top.solves DESC
-    """, tz)
-
     daily = _all(cur, """
         WITH days AS (
           SELECT generate_series(
@@ -539,13 +645,15 @@ def _collect_stats(cur: Any) -> Dict[str, Any]:
                    interval '1 day'
                  )::date AS day
         ), ev AS (
-          SELECT (created_at AT TIME ZONE %(tz)s)::date AS day, device_id, event
+          SELECT (created_at AT TIME ZONE %(tz)s)::date AS day, device_id, event,
+                 (event = 'solve' AND detail->>'success' = 'true') AS solved
           FROM usage_events
           WHERE created_at > now() - interval '31 days'
         )
         SELECT to_char(days.day, 'YYYY-MM-DD') AS day,
                COUNT(DISTINCT ev.device_id) AS devices,
-               COUNT(ev.event) FILTER (WHERE ev.event = 'solve') AS solves
+               COUNT(ev.event) FILTER (WHERE ev.event = 'solve') AS solves,
+               COUNT(ev.event) FILTER (WHERE ev.solved) AS solved
         FROM days
         LEFT JOIN ev ON ev.day = days.day
         GROUP BY days.day
@@ -559,25 +667,8 @@ def _collect_stats(cur: Any) -> Dict[str, Any]:
           (SELECT COUNT(*) FROM users WHERE created_at > now() - interval '30 days') AS users_30d,
           (SELECT COUNT(*) FROM users WHERE role = 'teacher') AS teacher_users,
           (SELECT COUNT(*) FROM schools) AS schools,
-          (SELECT COUNT(DISTINCT school_id) FROM school_subjects) AS schools_with_cloud_data,
           (SELECT COUNT(*) FROM published_schedules) AS published_schedules,
           (SELECT COUNT(*) FROM teacher_user_links) AS teacher_links
-    """)
-
-    recent_users = _all(cur, """
-        SELECT u.id, u.email, u.name, u.role, u.created_at,
-               COALESCE(string_agg(DISTINCT s.name, ', '), '') AS schools,
-               GREATEST(
-                 u.last_seen_at,
-                 u.last_login_at,
-                 (SELECT MAX(e.created_at) FROM usage_events e WHERE e.user_id = u.id)
-               ) AS last_seen
-        FROM users u
-        LEFT JOIN school_users su ON su.user_id = u.id
-        LEFT JOIN schools s ON s.id = su.school_id
-        GROUP BY u.id
-        ORDER BY u.created_at DESC
-        LIMIT 25
     """)
 
     return {
@@ -587,9 +678,6 @@ def _collect_stats(cur: Any) -> Dict[str, Any]:
         'platforms': platforms,
         'solves': solves,
         'failReasons': fail_reasons,
-        'topSolvers': top_solvers,
         'daily': daily,
         'accounts': accounts,
-        'recentUsers': recent_users,
-        'schools': _school_rows(cur),
     }

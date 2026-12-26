@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { getApiBaseUrl } from '../services/authClient';
+import { C, Card, FAIL_REASON_LABELS, PLATFORM_LABELS, fmt, fmtDateTime, fmtDay, fmtDuration } from './admin/shared';
+import { PeopleCard, type PeopleInfo } from './admin/People';
 
 /**
  * Yalnız uygulama sahibine açık kullanım istatistikleri (/admin).
@@ -25,94 +27,28 @@ type Stats = {
     last_7d: number;
     last_30d: number;
     total: number;
+    solved_today: number;
+    solved_7d: number;
+    solved_30d: number;
     local_fallback_30d: number;
     failed_30d: number;
     devices_30d: number;
   };
   /** Son 30 günde program oluşturulamayan denemelerin sebep dağılımı. */
   failReasons?: Array<{ reason: string; count: number }>;
-  topSolvers?: Array<{
-    device_id: string;
-    solves: number;
-    failed: number;
-    today: number;
-    last_solve: string | null;
-    email: string | null;
-    schools: string;
-  }>;
-  daily: Array<{ day: string; devices: number; solves: number }>;
+  daily: Array<{ day: string; devices: number; solves: number; solved: number }>;
   accounts: {
     users: number;
     users_7d: number;
     users_30d: number;
     teacher_users: number;
     schools: number;
-    schools_with_cloud_data: number;
     published_schedules: number;
     teacher_links: number;
   };
-  schools?: Array<{
-    id: number;
-    name: string;
-    created_at: string;
-    members: Array<{ email: string; role: string | null }>;
-    teachers: number;
-    classrooms: number;
-    subjects: number;
-    data_updated_at: string | null;
-    published: boolean;
-  }>;
-  recentUsers: Array<{
-    id: number;
-    email: string;
-    name: string | null;
-    role: string | null;
-    created_at: string;
-    schools: string;
-    last_seen: string | null;
-  }>;
 };
 
 const KEY_STORAGE = 'ozarik.adminKey';
-
-// Grafik rolleri (dataviz referans paleti, açık yüzey)
-const C = {
-  surface: '#fcfcfb',
-  page: '#f9f9f7',
-  ink: '#0b0b0b',
-  ink2: '#52514e',
-  muted: '#898781',
-  grid: '#e1e0d9',
-  axis: '#c3c2b7',
-  series: '#2a78d6',
-  seriesHover: '#1c5cab',
-  border: 'rgba(11,11,11,0.10)',
-};
-
-const nf = new Intl.NumberFormat('tr-TR');
-const fmt = (n: number | null | undefined) => nf.format(Number(n) || 0);
-
-const fmtDateTime = (iso: string | null | undefined) => {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? '—'
-    : d.toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-};
-
-const fmtDay = (isoDay: string, long = false) => {
-  const [y, m, d] = isoDay.split('-').map(Number);
-  const date = new Date(y, (m || 1) - 1, d || 1);
-  return long
-    ? date.toLocaleDateString('tr-TR', { weekday: 'short', day: 'numeric', month: 'long' })
-    : `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}`;
-};
-
-const PLATFORM_LABELS: Record<string, string> = {
-  web: 'Web tarayıcı',
-  windows: 'Windows (Microsoft Store)',
-  android: 'Android (Google Play)',
-};
 
 const niceMax = (value: number): number => {
   if (value <= 0) return 1;
@@ -123,52 +59,6 @@ const niceMax = (value: number): number => {
 };
 
 // --- Parçalar ----------------------------------------------------------------
-
-const Card: React.FC<{ title?: string; subtitle?: string; children: React.ReactNode; className?: string }> = ({
-  title,
-  subtitle,
-  children,
-  className = '',
-}) => (
-  <section
-    className={`rounded-xl p-4 sm:p-5 ${className}`}
-    style={{ background: C.surface, boxShadow: `0 0 0 1px ${C.border}` }}
-  >
-    {title && (
-      <header className="mb-3">
-        <h2 className="text-base font-semibold" style={{ color: C.ink }}>{title}</h2>
-        {subtitle && <p className="mt-0.5 text-xs" style={{ color: C.ink2 }}>{subtitle}</p>}
-      </header>
-    )}
-    {children}
-  </section>
-);
-
-/**
- * Sunucudaki teşhisin bulduğu engel türlerinin okunur karşılıkları.
- * Etiketler server/diagnose.py içindeki `blocker` değerleriyle birebir aynı.
- */
-const FAIL_REASON_LABELS: Record<string, string> = {
-  availability_teacher: 'Bir öğretmenin müsaitliği',
-  availability: 'Öğretmen müsaitlikleri (birkaç öğretmen)',
-  blocks: "2'li / 3'lü blok dersler",
-  fixed: 'Saate sabitlenmiş dersler',
-  pinned_teacher: 'Derse sabitlenen öğretmen',
-  daily_max: 'Öğretmen günlük ders sınırı',
-  max_consec: 'Art arda ders sınırı',
-  weekly_max: 'Öğretmen haftalık ders sınırı',
-  not_same_day: '"Aynı gün olamaz" kuralı',
-  same_day_split: 'Ders aynı gün bölünemiyor',
-  gap_limit: 'Öğretmen boşluk sınırı',
-  day_capacity: 'Bir gün için öğretmen yetmiyor',
-  unknown: 'Teşhis sebebi bulamadı',
-  timeout: 'Süre doldu, engel bulunamadı',
-  quota: 'Sunucu kotası doldu (yedek çözücüyle denendi)',
-  crash: 'Beklenmeyen hata (istemci)',
-  // Sebep yazılmamış eski kayıtlar: 16 Eylül 2026 öncesi denemeler VE o tarihten
-  // sonraki süre aşımları (o zaman süre aşımında teşhis koşmuyordu).
-  kaydedilmemis: 'Sebep kaydedilmemiş (eski kayıt; çoğu süre aşımı)',
-};
 
 const StatTile: React.FC<{ label: string; value: number; hint?: string }> = ({ label, value, hint }) => (
   <div
@@ -423,43 +313,6 @@ const ReviewAccountCard: React.FC<{ adminKey: string; onChanged: () => void }> =
   );
 };
 
-type QuotaRow = {
-  key: string;
-  total: number;
-  bonus: number;
-  requested_at: string | null;
-  last_solve_at: string | null;
-  email: string | null;
-  schools: string;
-  seconds_used: number;
-  base_left: number;
-  fingerprint_size: number;
-  last_attempt?: {
-    solved?: boolean;
-    status?: string | null;
-    blocker?: string | null;
-    seconds?: number;
-    timeLimit?: number;
-    blocksRelaxed?: boolean;
-    maxConsec?: number | null;
-    preferences?: Record<string, unknown>;
-    classrooms?: number;
-    teachers?: number;
-  } | null;
-};
-
-const describeAttempt = (a: NonNullable<QuotaRow['last_attempt']>): string => {
-  const parts = [
-    a.solved ? 'oluştu' : a.status === 'UNKNOWN' ? 'süre doldu' : a.status === 'INFEASIBLE' ? 'imkânsız' : 'oluşmadı',
-    `${a.seconds ?? '?'} sn sürdü (arama sınırı ${a.timeLimit ?? '?'} sn${!a.solved && a.blocker ? ', gerisi teşhis' : ''})`,
-    `art arda ${a.maxConsec ?? 'sınırsız'}`,
-    a.blocksRelaxed ? 'bloklar esnetilerek' : null,
-    a.blocker ? `engel: ${FAIL_REASON_LABELS[a.blocker] ?? a.blocker}` : null,
-    a.preferences && describePreferences(a.preferences) ? `tercihler: ${describePreferences(a.preferences)}` : null,
-    a.teachers != null ? `${a.teachers} öğretmen · ${a.classrooms} sınıf` : null,
-  ];
-  return parts.filter(Boolean).join(' · ');
-};
 type RailwayInfo = {
   tokenTanimli?: boolean;
   calismaAlani?: string | null;
@@ -470,149 +323,45 @@ type RailwayInfo = {
   sonHata?: string | null;
   sonYanit?: unknown;
 };
-type QuotaInfo = { starterSeconds: number; monthlySeconds: number; rows: QuotaRow[]; railway?: RailwayInfo };
 
-const fmtDuration = (seconds: number): string => {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${s} sn`;
-  const m = Math.floor(s / 60);
-  return m < 60 ? `${m} dk ${s % 60} sn` : `${Math.floor(m / 60)} sa ${m % 60} dk`;
-};
-
-// Kullanıcının gelişmiş ayarlarda işaretlediği kutuların sunucuya giden adları.
-const describePreferences = (prefs: Record<string, unknown>): string => {
-  const parts: string[] = [];
-  if (prefs.teacherGapWeight || prefs.nogapWeight) parts.push('boşlukları azalt');
-  if (prefs.maxTeacherGapHours != null) parts.push(`en fazla ${prefs.maxTeacherGapHours} boş saat`);
-  if (prefs.allowSameDaySplit) parts.push('ders aynı gün bölünebilir');
-  if (prefs.teacherDailyMaxHours != null) parts.push(`öğretmen günde en fazla ${prefs.teacherDailyMaxHours} ders`);
-  if (prefs.edgeWeight) parts.push('ilk/son saatleri az kullan');
-  return parts.join(', ');
-};
-
-/** Kişi başı sunucu deneme kotası: durum, bekleyen istekler ve ek hak verme. */
-const QuotaCard: React.FC<{ adminKey: string }> = ({ adminKey }) => {
-  const [info, setInfo] = useState<QuotaInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(`${getApiBaseUrl()}/api/admin/solve-quota`, { headers: { 'X-Admin-Key': adminKey } });
-      if (!res.ok) throw new Error(String(res.status));
-      setInfo(await res.json());
-      setError(null);
-    } catch (err) {
-      setError(`Kota durumu alınamadı (${err instanceof Error ? err.message : 'bağlantı hatası'}).`);
-    }
-  }, [adminKey]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  const grant = async (row: QuotaRow, bonus: number) => {
-    try {
-      const res = await fetch(`${getApiBaseUrl()}/api/admin/solve-quota/grant`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey },
-        body: JSON.stringify({ key: row.key, bonus }),
-      });
-      if (!res.ok) throw new Error(String(res.status));
-      await load();
-    } catch (err) {
-      alert(`Ek süre verilemedi (${err instanceof Error ? err.message : 'bağlantı hatası'}).`);
-    }
-  };
-
-  const waiting = info?.rows.filter((r) => r.requested_at).length ?? 0;
+/** Fatura, ortak çözücü süresi ve hesabı olmayan cihazlar. */
+const ServerCard: React.FC<{ info: PeopleInfo & { railway?: RailwayInfo } }> = ({ info }) => {
+  const { poolUsedSeconds, poolSeconds } = info.pool;
+  const bill = info.railway?.durum;
+  const bars: Array<{ label: string; value: string; ratio: number }> = [];
+  if (bill) {
+    bars.push({
+      label: 'Railway faturası (bu dönem)',
+      value: `$${bill.billUsedUsd.toFixed(2)} / $${bill.billBudgetUsd.toFixed(2)}`,
+      ratio: bill.billBudgetUsd > 0 ? bill.billUsedUsd / bill.billBudgetUsd : 0,
+    });
+  }
+  if (poolSeconds > 0) {
+    bars.push({ label: 'Ortak çözücü süresi (bu dönem)', value: `${fmtDuration(poolUsedSeconds)} / ${fmtDuration(poolSeconds)}`, ratio: poolUsedSeconds / poolSeconds });
+  }
   return (
-    <Card
-      title="Sunucu çözücü süresi"
-      subtitle={info
-        ? `Kişi başı başlangıç ${fmtDuration(info.starterSeconds)}${info.monthlySeconds > 0 ? ` + ayda ${fmtDuration(info.monthlySeconds)}` : ', yenileme yok'} · masraf saniyeyle doğru orantılı${waiting ? ` · ${waiting} ek süre isteği bekliyor` : ''}`
-        : 'Yükleniyor…'}
-    >
-      {error && <p className="text-sm" style={{ color: C.ink2 }}>{error}</p>}
-      {info && info.rows.length === 0 && <p className="text-sm" style={{ color: C.muted }}>Henüz kayıt yok.</p>}
-      {info && info.rows.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr style={{ color: C.ink2 }}>
-                <th className="py-1 pr-4 font-medium">Hesap / cihaz</th>
-                <th className="py-1 pr-4 font-medium">Okul</th>
-                <th className="py-1 pr-4 font-medium text-right">Deneme</th>
-                <th className="py-1 pr-4 font-medium text-right">Harcanan</th>
-                <th className="py-1 pr-4 font-medium text-right">Kalan</th>
-                <th className="py-1 pr-4 font-medium text-right">Ek süre</th>
-                <th className="py-1 font-medium">Ek süre ver</th>
-              </tr>
-            </thead>
-            <tbody>
-              {info.rows.map((r) => (
-                <tr key={r.key} className="border-t" style={{ borderColor: C.grid }}>
-                  <td className="py-1.5 pr-4" style={{ color: C.ink }}>
-                    {r.key.startsWith('user:') ? (
-                      r.email ?? `hesap #${r.key.replace('user:', '')}`
-                    ) : (
-                      <span style={{ color: C.muted }}>
-                        {r.key.startsWith('school:')
-                          ? `veri parmak izi · ${r.fingerprint_size} öğretmen adı${r.email ? ` · ${r.email}` : ''}`
-                          : `cihaz · ${r.email ?? `hesapsız ${r.key.replace('device:', '').slice(0, 8)}`}`}
-                      </span>
-                    )}
-                    {r.last_attempt && (
-                      <div className="text-xs" style={{ color: C.muted }}>Son deneme: {describeAttempt(r.last_attempt)}</div>
-                    )}
-                    {r.requested_at && (
-                      <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900" title={fmtDateTime(r.requested_at)}>
-                        artış istiyor
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-1.5 pr-4" style={{ color: C.ink2 }}>{r.schools || '—'}</td>
-                  <td className="py-1.5 pr-4 text-right font-semibold tabular-nums">{fmt(r.total)}</td>
-                  <td className="py-1.5 pr-4 text-right tabular-nums whitespace-nowrap">{fmtDuration(r.seconds_used)}</td>
-                  <td className="py-1.5 pr-4 text-right tabular-nums whitespace-nowrap">{r.base_left > 0 ? fmtDuration(r.base_left) : 'bitti'}</td>
-                  <td className="py-1.5 pr-4 text-right tabular-nums whitespace-nowrap">{r.bonus > 0 ? fmtDuration(r.bonus) : '—'}</td>
-                  <td className="py-1.5 whitespace-nowrap">
-                    {r.key.startsWith('device:') && r.email && (
-                      <span className="text-xs" style={{ color: C.muted }} title="Sunucu ek süreyi kişinin hesabından okur; cihaz satırına yazılan kullanılmaz.">
-                        hesap satırından ver
-                      </span>
-                    )}
-                    {!r.key.startsWith('school:') && !(r.key.startsWith('device:') && r.email) && [10, 30].map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        onClick={() => void grant(r, r.bonus + n * 60)}
-                        className="mr-1 rounded border px-2 py-0.5 text-xs hover:bg-slate-50"
-                        style={{ borderColor: C.border }}
-                      >
-                        +{n} dk
-                      </button>
-                    ))}
-                    {/* İsteği kapatmak ek süreyi değiştirmez: aynı miktar yeniden yazılır, sunucu isteği siler. */}
-                    {r.requested_at && (
-                      <button type="button" onClick={() => void grant(r, r.bonus)} className="mr-2 text-xs underline" style={{ color: C.ink2 }}>
-                        isteği kapat
-                      </button>
-                    )}
-                    {r.bonus > 0 && (
-                      <button type="button" onClick={() => void grant(r, 0)} className="text-xs underline" style={{ color: C.ink2 }}>
-                        ek süreyi sıfırla
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {info?.railway && (
+    <Card title="Sunucu masrafı" subtitle={`Kişi başı başlangıç ${fmtDuration(info.starterSeconds)}${info.monthlySeconds > 0 ? `, ayda ${fmtDuration(info.monthlySeconds)} eklenir` : ''}`}>
+      <div className="grid gap-5 sm:grid-cols-2">
+        {bars.map((bar) => (
+          <div key={bar.label}>
+            <div className="flex items-baseline justify-between gap-3 text-sm">
+              <span style={{ color: C.ink2 }}>{bar.label}</span>
+              <span className="font-semibold tabular-nums">{bar.value}</span>
+            </div>
+            <div className="mt-1 h-2 rounded" style={{ background: C.grid }}>
+              <div className="h-2 rounded" style={{ width: `${Math.min(100, Math.max(1, bar.ratio * 100))}%`, background: bar.ratio >= 0.9 ? '#dc2626' : bar.ratio >= 0.7 ? '#d97706' : C.series }} />
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="mt-3 text-xs" style={{ color: C.muted }}>
+        Faturanın çoğu sunucunun açık durmasından gelir, çözücü küçük kısmıdır. Ortak süre dolarsa herkes tarayıcıdaki yedek çözücüye geçer; ayın 15'inde sıfırlanır.
+      </p>
+      {info.railway && (
         <div className="mt-3 rounded border p-2 text-xs" style={{ borderColor: C.border, color: C.ink2 }}>
-          <strong>Railway fatura bağlantısı: </strong>
+          <strong>Railway bağlantısı: </strong>
           {!info.railway.tokenTanimli ? (
-            <span style={{ color: C.muted }}>anahtar tanımlı değil — çubuk çözücü süresini gösteriyor.</span>
+            <span style={{ color: C.muted }}>anahtar tanımlı değil, fatura okunamıyor.</span>
           ) : info.railway.durum ? (
             <span>
               bağlı · bu dönem <strong>${info.railway.durum.billUsedUsd.toFixed(2)}</strong> / $
@@ -634,237 +383,28 @@ const QuotaCard: React.FC<{ adminKey: string }> = ({ adminKey }) => {
           )}
         </div>
       )}
-      <p className="mt-3 text-xs" style={{ color: C.muted }}>
-        <strong>Aynı kişi üç satırda görünür:</strong> hesabı, cihazı ve verisinin parmak izi. Üç ayrı kullanıcı değildir; en az kalanı geçerlidir, böylece yeni e-posta açmak ya da veriyi başka bilgisayara taşımak bütçeyi sıfırlamaz. "Veri parmak izi" satırlarında öğretmen adı saklanmaz. <strong>Ek süreyi koyu yazılan hesap satırından ver</strong> — sunucu yalnız orayı okur. Hesabı olmayan bir cihaza ise kendi satırından verilir. Ek süre, temel bütçe bittiğinde harcanır.
-      </p>
-    </Card>
-  );
-};
-
-type SchoolRow = NonNullable<Stats['schools']>[number];
-
-const SchoolsCard: React.FC<{ schools: SchoolRow[]; adminKey: string; onChanged: () => void }> = ({
-  schools,
-  adminKey,
-  onChanged,
-}) => {
-  const [query, setQuery] = useState('');
-  const [onlyEmpty, setOnlyEmpty] = useState(false);
-  const [selected, setSelected] = useState<Set<number>>(() => new Set());
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
-
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase('tr-TR');
-    return schools.filter((school) => {
-      if (onlyEmpty && school.teachers + school.classrooms + school.subjects > 0) return false;
-      if (!needle) return true;
-      const haystack = [String(school.id), school.name, ...school.members.map((m) => m.email)]
-        .join(' ')
-        .toLocaleLowerCase('tr-TR');
-      return haystack.includes(needle);
-    });
-  }, [schools, query, onlyEmpty]);
-
-  // Silinen okullar seçimde kalmasın.
-  useEffect(() => {
-    const existing = new Set(schools.map((school) => school.id));
-    setSelected((prev) => new Set([...prev].filter((id) => existing.has(id))));
-  }, [schools]);
-
-  // Destek için salt-okunur dışa aktarma; sunucu her çağrıyı günlüğe yazar.
-  const downloadSchool = async (schoolId: number) => {
-    try {
-      const res = await fetch(`${getApiBaseUrl()}/api/admin/schools/${schoolId}/export`, {
-        headers: { 'X-Admin-Key': adminKey },
-      });
-      if (!res.ok) throw new Error(String(res.status));
-      const blob = new Blob([JSON.stringify(await res.json(), null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `okul-${schoolId}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      alert(`Okul verisi indirilemedi (${err instanceof Error ? err.message : 'bağlantı hatası'}).`);
-    }
-  };
-
-  const allFilteredSelected = filtered.length > 0 && filtered.every((school) => selected.has(school.id));
-
-  const toggle = (id: number) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-
-  const toggleAllFiltered = () =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      filtered.forEach((school) => (allFilteredSelected ? next.delete(school.id) : next.add(school.id)));
-      return next;
-    });
-
-  const deleteSelected = async () => {
-    const targets = schools.filter((school) => selected.has(school.id));
-    if (!targets.length) return;
-    const lines = targets
-      .slice(0, 12)
-      .map((school) => `#${school.id} ${school.name} — ${school.teachers} öğretmen, ${school.classrooms} sınıf, ${school.members.length} üye`);
-    const more = targets.length > 12 ? `\n… ve ${targets.length - 12} okul daha` : '';
-    const typed = window.prompt(
-      `${targets.length} okul ve bu okullara ait TÜM veriler kalıcı olarak silinecek: öğretmenler, sınıflar, dersler, ` +
-        `programlar, öğretmen bağlantıları ve üyelikler. Geri alınamaz.\n\n${lines.join('\n')}${more}\n\nOnaylamak için SİL yazın:`,
-    );
-    if ((typed ?? '').trim().toLocaleUpperCase('tr-TR').replace(/İ/g, 'I') !== 'SIL') {
-      setMessage({ kind: 'error', text: 'Silme iptal edildi; hiçbir şey silinmedi.' });
-      return;
-    }
-    setBusy(true);
-    setMessage(null);
-    const failed: string[] = [];
-    for (const school of targets) {
-      try {
-        const res = await fetch(`${getApiBaseUrl()}/api/admin/schools/${school.id}`, {
-          method: 'DELETE',
-          headers: { 'X-Admin-Key': adminKey },
-        });
-        if (!res.ok && res.status !== 404) failed.push(`#${school.id} (${res.status})`);
-      } catch {
-        failed.push(`#${school.id} (bağlantı hatası)`);
-      }
-    }
-    setBusy(false);
-    setSelected(new Set());
-    setMessage(
-      failed.length
-        ? { kind: 'error', text: `Silinemeyenler: ${failed.join(', ')}` }
-        : { kind: 'ok', text: `${targets.length} okul silindi.` },
-    );
-    onChanged();
-  };
-
-  return (
-    <Card title="Okullar" subtitle={`Toplam ${fmt(schools.length)} okul · üyeler, bulut verisi ve son güncelleme`}>
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Okul adı, #numara veya e-posta ara"
-          className="min-w-[14rem] flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
-        />
-        <label className="flex items-center gap-1.5 text-sm" style={{ color: C.ink2 }}>
-          <input type="checkbox" checked={onlyEmpty} onChange={(e) => setOnlyEmpty(e.target.checked)} />
-          Yalnız verisi olmayanlar
-        </label>
-        <button
-          type="button"
-          onClick={deleteSelected}
-          disabled={busy || selected.size === 0}
-          className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {busy ? 'Siliniyor…' : `Seçilenleri sil (${selected.size})`}
-        </button>
-      </div>
-
-      {message && (
-        <p
-          role="status"
-          className={`mb-3 rounded-md px-3 py-2 text-sm ${message.kind === 'ok' ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}
-        >
-          {message.text}
-        </p>
+      {info.anonymousDevices.length > 0 && (
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer" style={{ color: C.ink2 }}>Hesaba bağlı olmayan {info.anonymousDevices.length} cihaz</summary>
+          <ul className="mt-2 space-y-1 text-xs tabular-nums" style={{ color: C.ink2 }}>
+            {info.anonymousDevices.map((d) => (
+              <li key={d.key}>{d.key.replace('device:', '').slice(0, 8)} · {fmt(d.total)} deneme · {fmtDuration(d.seconds_used)} harcadı · son {fmtDateTime(d.last_solve_at)}</li>
+            ))}
+          </ul>
+        </details>
       )}
-
-      <div className="max-h-[32rem] overflow-auto">
-        <table className="w-full min-w-[760px] text-left text-sm">
-          <thead className="sticky top-0" style={{ background: C.surface }}>
-            <tr style={{ color: C.ink2 }}>
-              <th className="py-1.5 pr-2">
-                <input
-                  type="checkbox"
-                  aria-label="Listelenen tüm okulları seç"
-                  checked={allFilteredSelected}
-                  onChange={toggleAllFiltered}
-                />
-              </th>
-              <th className="py-1.5 pr-3 font-medium">#</th>
-              <th className="py-1.5 pr-3 font-medium">Okul</th>
-              <th className="py-1.5 pr-3 font-medium">Üyeler</th>
-              <th className="py-1.5 pr-3 font-medium">Bulut verisi</th>
-              <th className="py-1.5 pr-3 font-medium">Son veri güncellemesi</th>
-              <th className="py-1.5 font-medium">Oluşturulma</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.length === 0 && (
-              <tr>
-                <td colSpan={7} className="py-3" style={{ color: C.muted }}>Eşleşen okul yok.</td>
-              </tr>
-            )}
-            {filtered.map((school) => {
-              const empty = school.teachers + school.classrooms + school.subjects === 0;
-              return (
-                <tr key={school.id} className="border-t align-top" style={{ borderColor: C.grid }}>
-                  <td className="py-1.5 pr-2">
-                    <input
-                      type="checkbox"
-                      aria-label={`${school.name} okulunu seç`}
-                      checked={selected.has(school.id)}
-                      onChange={() => toggle(school.id)}
-                    />
-                  </td>
-                  <td className="py-1.5 pr-3" style={{ color: C.muted, fontVariantNumeric: 'tabular-nums' }}>{school.id}</td>
-                  <td className="py-1.5 pr-3">
-                    <span className="font-medium">{school.name}</span>
-                    {school.members.length === 0 && (
-                      <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs" style={{ color: C.ink2 }}>üyesiz</span>
-                    )}
-                    {school.published && (
-                      <span className="ml-2 rounded bg-sky-50 px-1.5 py-0.5 text-xs text-sky-800">yayında</span>
-                    )}
-                    {!empty && (
-                      <button
-                        type="button"
-                        onClick={() => void downloadSchool(school.id)}
-                        className="ml-2 text-xs underline"
-                        style={{ color: C.ink2 }}
-                        title="Destek için: okulun verisini uygulamanın içe aktarabildiği JSON olarak indirir"
-                      >
-                        veriyi indir
-                      </button>
-                    )}
-                  </td>
-                  <td className="py-1.5 pr-3" style={{ color: C.ink2 }}>
-                    {school.members.length
-                      ? school.members.map((m) => (m.role === 'teacher' ? `${m.email} (öğretmen)` : m.email)).join(', ')
-                      : '—'}
-                  </td>
-                  <td className="py-1.5 pr-3 whitespace-nowrap" style={{ color: empty ? C.muted : C.ink, fontVariantNumeric: 'tabular-nums' }}>
-                    {empty ? 'boş' : `${school.teachers} öğretmen · ${school.classrooms} sınıf · ${school.subjects} ders`}
-                  </td>
-                  <td className="py-1.5 pr-3 whitespace-nowrap" style={{ color: C.ink2, fontVariantNumeric: 'tabular-nums' }}>
-                    {fmtDateTime(school.data_updated_at)}
-                  </td>
-                  <td className="py-1.5 whitespace-nowrap" style={{ color: C.ink2, fontVariantNumeric: 'tabular-nums' }}>
-                    {fmtDateTime(school.created_at)}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      <p className="mt-3 text-xs" style={{ color: C.muted }}>
-        Silme kalıcıdır: okulun öğretmen, sınıf, ders ve programları, öğretmen bağlantıları ve üyelikleri birlikte silinir.
-      </p>
     </Card>
   );
 };
+
+type Tab = 'ozet' | 'kisiler' | 'sunucu' | 'ayarlar';
+const TABS: Array<{ key: Tab; label: string }> = [
+  { key: 'ozet', label: 'Özet' },
+  { key: 'kisiler', label: 'Kişiler' },
+  { key: 'sunucu', label: 'Sunucu' },
+  { key: 'ayarlar', label: 'Ayarlar' },
+];
+const tabFromHash = (): Tab => TABS.find((t) => `#${t.key}` === window.location.hash)?.key ?? 'ozet';
 
 // --- Sayfa -------------------------------------------------------------------
 
@@ -878,6 +418,8 @@ const AdminStats: React.FC = () => {
   });
   const [keyInput, setKeyInput] = useState('');
   const [stats, setStats] = useState<Stats | null>(null);
+  const [people, setPeople] = useState<(PeopleInfo & { railway?: RailwayInfo }) | null>(null);
+  const [tab, setTab] = useState<Tab>(tabFromHash);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -906,6 +448,12 @@ const AdminStats: React.FC = () => {
         return;
       }
       setStats((await res.json()) as Stats);
+      const peopleRes = await fetch(`${getApiBaseUrl()}/api/admin/people`, { headers: { 'X-Admin-Key': adminKey } });
+      if (!peopleRes.ok) {
+        setError(`Kişi listesi alınamadı (${peopleRes.status}).`);
+        return;
+      }
+      setPeople(await peopleRes.json());
     } catch {
       setError('Sunucuya ulaşılamadı.');
     } finally {
@@ -938,6 +486,7 @@ const AdminStats: React.FC = () => {
     }
     setKey('');
     setStats(null);
+    setPeople(null);
     setError(null);
   };
 
@@ -946,7 +495,7 @@ const AdminStats: React.FC = () => {
     [stats],
   );
   const solveSeries = useMemo<ColumnDatum[]>(
-    () => (stats?.daily ?? []).map((d) => ({ key: d.day, shortLabel: fmtDay(d.day), longLabel: fmtDay(d.day, true), value: d.solves })),
+    () => (stats?.daily ?? []).map((d) => ({ key: d.day, shortLabel: fmtDay(d.day), longLabel: fmtDay(d.day, true), value: d.solved })),
     [stats],
   );
   const platformMax = Math.max(1, ...(stats?.platforms ?? []).map((p) => p.devices));
@@ -980,13 +529,18 @@ const AdminStats: React.FC = () => {
   }
 
   const s = stats;
+  const openTab = (next: Tab) => {
+    setTab(next);
+    window.history.replaceState(null, '', `#${next}`);
+  };
+  const waiting = people?.people.filter((p) => p.requested_at).length ?? 0;
 
   return (
     <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ background: C.page, color: C.ink }}>
-      <div className="mx-auto max-w-6xl space-y-5">
+      <div className="mx-auto max-w-7xl space-y-5">
         <header className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-semibold">Kullanım istatistikleri</h1>
+            <h1 className="text-2xl font-semibold">DersTimeTable yönetim</h1>
             <p className="mt-1 text-sm" style={{ color: C.ink2 }}>
               {s ? `Son güncelleme: ${fmtDateTime(s.generatedAt)} · Saat dilimi: ${s.timezone}` : 'Yükleniyor…'}
             </p>
@@ -1006,13 +560,42 @@ const AdminStats: React.FC = () => {
           </div>
         </header>
 
+        <nav className="flex flex-wrap gap-1 border-b" style={{ borderColor: C.grid }} aria-label="Yönetim bölümleri">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              aria-current={tab === t.key ? 'page' : undefined}
+              onClick={() => openTab(t.key)}
+              className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${tab === t.key ? 'border-sky-600 text-sky-700' : 'border-transparent text-slate-600 hover:text-slate-900'}`}
+            >
+              {t.label}
+              {t.key === 'kisiler' && waiting > 0 && <span className="ml-1.5 rounded-full bg-amber-200 px-1.5 text-xs text-amber-900">{waiting}</span>}
+            </button>
+          ))}
+        </nav>
+
         {error && (
           <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
             {error}
           </div>
         )}
 
-        {s && (
+        {people && tab !== 'ozet' && (
+          <div style={{ opacity: loading ? 0.55 : 1, transition: 'opacity 150ms' }}>
+            {tab === 'kisiler' && <PeopleCard info={people} adminKey={key} onChanged={() => load(key)} />}
+            {tab === 'sunucu' && <ServerCard info={people} />}
+          </div>
+        )}
+        {tab === 'ayarlar' && <ReviewAccountCard adminKey={key} onChanged={() => void load(key)} />}
+
+        {waiting > 0 && tab === 'ozet' && (
+          <button type="button" onClick={() => openTab('kisiler')} className="block w-full rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-left text-sm font-medium text-amber-900 hover:bg-amber-100">
+            {waiting} kişi ek süre bekliyor. Kişiler bölümünde en üstte.
+          </button>
+        )}
+
+        {s && tab === 'ozet' && (
           <div className="space-y-5" style={{ opacity: loading ? 0.55 : 1, transition: 'opacity 150ms' }}>
             {s.devices.total === 0 && (
               <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
@@ -1030,15 +613,15 @@ const AdminStats: React.FC = () => {
 
             {/* Program oluşturma */}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <StatTile label="Bugün oluşturulan program" value={s.solves.today} />
-              <StatTile label="Son 7 gün" value={s.solves.last_7d} />
+              <StatTile label="Bugün oluşan program" value={s.solves.solved_today} hint={`${fmt(s.solves.today)} denemeden`} />
+              <StatTile label="Son 7 günde oluşan" value={s.solves.solved_7d} hint={`${fmt(s.solves.last_7d)} denemeden`} />
               <StatTile
-                label="Son 30 gün"
-                value={s.solves.last_30d}
-                hint={`${fmt(s.solves.devices_30d)} farklı cihazdan`}
+                label="Son 30 günde oluşan"
+                value={s.solves.solved_30d}
+                hint={`${fmt(s.solves.last_30d)} denemeden, ${fmt(s.solves.devices_30d)} cihaz`}
               />
               <StatTile
-                label="Başarısız (30 gün)"
+                label="Oluşmayan (30 gün)"
                 value={s.solves.failed_30d}
                 hint={`${fmt(s.solves.local_fallback_30d)} kez yedek çözücü devreye girdi`}
               />
@@ -1060,48 +643,12 @@ const AdminStats: React.FC = () => {
               </Card>
             )}
 
-            {(s.topSolvers?.length ?? 0) > 0 && (
-              <Card
-                title="En çok deneyen cihazlar"
-                subtitle="Son 30 gün · sunucu masrafının kimden geldiği (hesapsız cihazlarda e-posta görünmez)"
-              >
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr style={{ color: C.ink2 }}>
-                        <th className="py-1 pr-4 font-medium">Hesap / cihaz</th>
-                        <th className="py-1 pr-4 font-medium">Okul</th>
-                        <th className="py-1 pr-4 font-medium text-right">Deneme</th>
-                        <th className="py-1 pr-4 font-medium text-right">Başarısız</th>
-                        <th className="py-1 pr-4 font-medium text-right">Bugün</th>
-                        <th className="py-1 font-medium">Son deneme</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(s.topSolvers ?? []).map((t) => (
-                        <tr key={t.device_id} className="border-t" style={{ borderColor: C.grid }}>
-                          <td className="py-1.5 pr-4" style={{ color: C.ink }}>
-                            {t.email ?? <span style={{ color: C.muted }}>hesapsız · {t.device_id.slice(0, 8)}</span>}
-                          </td>
-                          <td className="py-1.5 pr-4" style={{ color: C.ink2 }}>{t.schools || '—'}</td>
-                          <td className="py-1.5 pr-4 text-right font-semibold tabular-nums">{fmt(t.solves)}</td>
-                          <td className="py-1.5 pr-4 text-right tabular-nums">{fmt(t.failed)}</td>
-                          <td className="py-1.5 pr-4 text-right tabular-nums">{fmt(t.today)}</td>
-                          <td className="py-1.5 whitespace-nowrap tabular-nums" style={{ color: C.ink2 }}>{fmtDateTime(t.last_solve)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </Card>
-            )}
-
             <div className="grid gap-5 lg:grid-cols-2">
               <Card title="Günlük aktif cihaz" subtitle="Son 30 gün, uygulamayı açan farklı cihaz sayısı">
                 <ColumnChart data={deviceSeries} unit="cihaz" ariaLabel="Son 30 günde günlük aktif cihaz sayısı" />
               </Card>
-              <Card title="Günlük program oluşturma" subtitle="Son 30 gün, 'Program Oluştur' sayısı">
-                <ColumnChart data={solveSeries} unit="program" ariaLabel="Son 30 günde günlük program oluşturma sayısı" />
+              <Card title="Günlük oluşan program" subtitle="Son 30 gün, başarıyla oluşan program sayısı">
+                <ColumnChart data={solveSeries} unit="program" ariaLabel="Son 30 günde günlük oluşan program sayısı" />
               </Card>
             </div>
 
@@ -1113,7 +660,8 @@ const AdminStats: React.FC = () => {
                     <tr style={{ color: C.ink2 }}>
                       <th className="py-1 pr-4 font-medium">Gün</th>
                       <th className="py-1 pr-4 text-right font-medium">Aktif cihaz</th>
-                      <th className="py-1 text-right font-medium">Program</th>
+                      <th className="py-1 pr-4 text-right font-medium">Deneme</th>
+                      <th className="py-1 text-right font-medium">Oluşan</th>
                     </tr>
                   </thead>
                   <tbody style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -1121,7 +669,8 @@ const AdminStats: React.FC = () => {
                       <tr key={d.day} className="border-t" style={{ borderColor: C.grid }}>
                         <td className="py-1 pr-4">{fmtDay(d.day, true)}</td>
                         <td className="py-1 pr-4 text-right">{fmt(d.devices)}</td>
-                        <td className="py-1 text-right">{fmt(d.solves)}</td>
+                        <td className="py-1 pr-4 text-right">{fmt(d.solves)}</td>
+                        <td className="py-1 text-right">{fmt(d.solved)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1151,9 +700,6 @@ const AdminStats: React.FC = () => {
                     ))}
                   </ul>
                 )}
-                <p className="mt-3 text-xs" style={{ color: C.muted }}>
-                  Android sayımı bir sonraki Play sürümüyle başlar.
-                </p>
               </Card>
 
               <Card title="Hesaplar ve okullar" subtitle="Bulut tarafı" className="lg:col-span-2">
@@ -1161,7 +707,7 @@ const AdminStats: React.FC = () => {
                   {[
                     ['Kayıtlı kullanıcı', s.accounts.users, `${fmt(s.accounts.users_7d)} bu hafta`],
                     ['Öğretmen hesabı', s.accounts.teacher_users, `${fmt(s.accounts.teacher_links)} bağlantı`],
-                    ['Okul', s.accounts.schools, `${fmt(s.accounts.schools_with_cloud_data)} tanesinde veri var`],
+                    ['Okul', s.accounts.schools, people ? `${fmt(people.people.reduce((n, p) => n + p.schools.filter((x) => !x.empty && !x.starter_only).length, 0))} tanesi kendi verisini girmiş` : ''],
                     ['Yayınlanan program', s.accounts.published_schedules, 'öğretmenlerle paylaşılan'],
                   ].map(([label, value, hint]) => (
                     <div key={String(label)}>
@@ -1173,50 +719,6 @@ const AdminStats: React.FC = () => {
                 </dl>
               </Card>
             </div>
-
-            <QuotaCard adminKey={key} />
-            <ReviewAccountCard adminKey={key} onChanged={() => void load(key)} />
-
-            <SchoolsCard schools={s.schools ?? []} adminKey={key} onChanged={() => void load(key)} />
-
-            <Card title="Son kayıt olan kullanıcılar" subtitle="En yeni 25 hesap">
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[640px] text-left text-sm">
-                  <thead>
-                    <tr style={{ color: C.ink2 }}>
-                      <th className="py-1.5 pr-4 font-medium">E-posta</th>
-                      <th className="py-1.5 pr-4 font-medium">Ad</th>
-                      <th className="py-1.5 pr-4 font-medium">Rol</th>
-                      <th className="py-1.5 pr-4 font-medium">Okul</th>
-                      <th className="py-1.5 pr-4 font-medium">Kayıt</th>
-                      <th className="py-1.5 font-medium">Son görülme</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {s.recentUsers.length === 0 && (
-                      <tr>
-                        <td colSpan={6} className="py-3" style={{ color: C.muted }}>Henüz kayıtlı kullanıcı yok.</td>
-                      </tr>
-                    )}
-                    {s.recentUsers.map((u) => (
-                      <tr key={u.id} className="border-t align-top" style={{ borderColor: C.grid }}>
-                        <td className="py-1.5 pr-4">{u.email}</td>
-                        <td className="py-1.5 pr-4">{u.name || '—'}</td>
-                        <td className="py-1.5 pr-4" style={{ color: C.ink2 }}>{u.role === 'teacher' ? 'Öğretmen' : 'Yönetici'}</td>
-                        <td className="py-1.5 pr-4" style={{ color: C.ink2 }}>{u.schools || '—'}</td>
-                        <td className="py-1.5 pr-4 whitespace-nowrap" style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtDateTime(u.created_at)}</td>
-                        <td className="py-1.5 whitespace-nowrap" style={{ fontVariantNumeric: 'tabular-nums', color: C.ink2 }}>
-                          {fmtDateTime(u.last_seen)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <p className="mt-3 text-xs" style={{ color: C.muted }}>
-                "Son görülme": son giriş ya da oturum açıkken uygulamanın son açılışı (5 dakika hassasiyetle).
-              </p>
-            </Card>
 
             <p className="text-xs" style={{ color: C.muted }}>
               Sayılanlar: rastgele cihaz kimliği, uygulamanın açılması ve program oluşturma (sınıf/öğretmen sayısı ve çözücü türüyle).

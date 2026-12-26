@@ -117,6 +117,8 @@ export interface DayCapacityShortage {
   supply: number;
   /** Dersi olduğu halde o gün hiç müsait olmayan öğretmenler. */
   absentTeachers: string[];
+  /** Dersi olan ve o gün en az bir saat müsait öğretmen sayısı. */
+  presentTeachers: number;
 }
 
 /**
@@ -169,6 +171,7 @@ export const buildDayCapacityShortages = (
 
     let supply = 0;
     const absentTeachers: string[] = [];
+    let presentTeachers = 0;
     data.teachers.forEach(teacher => {
       const limits: number[] = [];
       if (teacher.canTeachMiddleSchool) limits.push(schoolHours[SchoolLevel.Middle]?.[dayIndex] ?? 0);
@@ -183,9 +186,94 @@ export const buildDayCapacityShortages = (
       const weeklyCap = typeof teacher.maxWeeklyHours === 'number' ? Math.min(possible, teacher.maxWeeklyHours) : possible;
       supply += Math.min(available, weeklyCap);
       if (available === 0 && possible > 0) absentTeachers.push(teacher.name);
+      if (available > 0 && possible > 0) presentTeachers += 1;
     });
 
-    if (demand > supply) shortages.push({ dayIndex, demand, supply, absentTeachers });
+    if (demand > supply) shortages.push({ dayIndex, demand, supply, absentTeachers, presentTeachers });
+  }
+  return shortages;
+};
+
+export interface HourCapacityShortage {
+  dayIndex: number;
+  /** Öğretmenin yetmediği ders saatleri (0 tabanlı). */
+  hours: number[];
+  /** O saatte dolu olmak zorunda olan sınıf sayısı (ilk sorunlu saat için). */
+  demand: number;
+  /** O saatte aynı anda ders verilebilecek en fazla sınıf sayısı. */
+  supply: number;
+}
+
+/**
+ * Günün toplamı tutsa da tek bir SAAT imkânsız olabilir: haftası tam dolu bir sınıfta
+ * boş saat kalamaz, o yüzden her saatte her dolu sınıfa ayrı bir öğretmen gerekir
+ * (ikili eşleştirme). Yalnız kesin imkânsızlığı bildirir.
+ * server/diagnose.py içindeki saat_kapasitesi_acigi ile aynı hesaptır.
+ */
+export const buildHourCapacityShortages = (
+  data: TimetableData,
+  schoolHours: SchoolHours,
+): HourCapacityShortage[] => {
+  if ((data.lessonGroups ?? []).length > 0) return [];
+  const teacherIds = new Set(data.teachers.map(teacher => teacher.id));
+  const candidates = new Map<string, Set<string>>(data.classrooms.map(classroom => [classroom.id, new Set<string>()]));
+  data.subjects.forEach(subject => {
+    if (subject.weeklyHours <= 0) return;
+    const normalizedSubject = normalizeLabel(subject.name);
+    subject.assignedClassIds.forEach(classroomId => {
+      const classroom = data.classrooms.find(item => item.id === classroomId);
+      const target = candidates.get(classroomId);
+      if (!classroom || !target) return;
+      const validPinned = (subject.pinnedTeacherByClassroom?.[classroomId] ?? []).filter(id => teacherIds.has(id));
+      if (validPinned.length > 0) {
+        validPinned.forEach(id => target.add(id));
+        return;
+      }
+      data.teachers.forEach(teacher => {
+        if (!teacherCanTeachClass(teacher, classroom)) return;
+        if (teacher.branches.length > 0 && !teacher.branches.some(branch => normalizeLabel(branch) === normalizedSubject)) return;
+        target.add(teacher.id);
+      });
+    });
+  });
+
+  const fullClasses = buildClassroomSummaries(data, schoolHours)
+    .filter(({ demand, capacity }) => demand > 0 && demand >= capacity)
+    .map(({ classroom }) => classroom);
+  const shortages: HourCapacityShortage[] = [];
+  for (let dayIndex = 0; dayIndex < 5; dayIndex += 1) {
+    const hours: number[] = [];
+    let demand = 0;
+    let supply = 0;
+    for (let hourIndex = 0; hourIndex < 24; hourIndex += 1) {
+      const classes = fullClasses.filter(classroom => hourIndex < (schoolHours[classroom.level]?.[dayIndex] ?? 0));
+      if (classes.length === 0) break;
+      const available = new Set(
+        data.teachers.filter(teacher => teacher.availability?.[dayIndex]?.[hourIndex] === true).map(teacher => teacher.id),
+      );
+      const match = new Map<string, string>();
+      const place = (classroomId: string, seen: Set<string>): boolean => {
+        for (const teacherId of candidates.get(classroomId) ?? []) {
+          if (!available.has(teacherId) || seen.has(teacherId)) continue;
+          seen.add(teacherId);
+          const current = match.get(teacherId);
+          if (current === undefined || place(current, seen)) {
+            match.set(teacherId, classroomId);
+            return true;
+          }
+        }
+        return false;
+      };
+      const placed = classes.filter(classroom => place(classroom.id, new Set())).length;
+      if (placed < classes.length) {
+        if (hours.length === 0) {
+          demand = classes.length;
+          supply = placed;
+        }
+        hours.push(hourIndex);
+      }
+    }
+    if (hours.length > 0) shortages.push({ dayIndex, hours, demand, supply });
   }
   return shortages;
 };

@@ -3,7 +3,7 @@ from pydantic import BaseModel
 import os
 import psycopg
 from psycopg.rows import dict_row
-from auth import get_session_context
+from auth import CreateOwnSchoolPayload, create_own_school, get_session_context
 
 router = APIRouter(prefix='/api')
 
@@ -24,11 +24,6 @@ class InviteRequest(BaseModel):
 if not USE_DB:
     # JSON fallback storage
     import storage as db
-
-
-def _slugify(name: str) -> str:
-    slug = name.strip().lower().replace(' ', '-')
-    return ''.join(ch for ch in slug if ch.isalnum() or ch == '-')
 
 
 def _db_query(query: str, params: tuple = ()):  # returns list[dict]
@@ -75,25 +70,18 @@ def get_schools(request: Request):
 
 
 @router.post('/schools')
-def create_school(payload: CreateSchool):
-    if not USE_DB:
-        return db.create_school(payload.name, payload.slug)
+def create_school(payload: CreateSchool, request: Request):
+    """Oturum sahibi icin okul olusturur (eski adres; asil uc POST /api/auth/schools).
 
-    slug = payload.slug or _slugify(payload.name)
-    try:
-        rec = _db_execute(
-            """INSERT INTO schools (name, slug)
-                 VALUES (%s, %s)
-                 RETURNING id, name, slug, metadata, created_at""",
-            (payload.name, slug or None),
-            returning=True,
-        )
-    except psycopg.errors.UniqueViolation as exc:  # type: ignore[attr-defined]
-        raise HTTPException(status_code=409, detail='slug-already-exists') from exc
-
-    if not rec:
+    Eskiden kimlik istemiyordu: herkes sinirsiz okul kaydi acabiliyordu.
+    """
+    _user, onceki, _record = get_session_context(request)
+    eski = {int(m['id']) for m in onceki}
+    sonuc = create_own_school(CreateOwnSchoolPayload(name=payload.name), request)
+    yeni = next((m for m in sonuc.schools if int(m['id']) not in eski), None)
+    if not yeni:
         raise HTTPException(status_code=400, detail='failed-to-create-school')
-    return rec
+    return yeni
 
 
 @router.post('/schools/invite')

@@ -32,11 +32,6 @@ function resolveBaseUrl(): string {
 
 const API_BASE = resolveBaseUrl();
 
-export type BridgeCodeRequest = {
-  email: string;
-  name?: string;
-  schoolId?: number | null;
-};
 
 export type BridgeCodeResponse = {
   ok: boolean;
@@ -90,19 +85,12 @@ async function parseJson(resp: Response) {
   }
 }
 
-export async function requestBridgeCode(payload: BridgeCodeRequest): Promise<BridgeCodeResponse> {
-  const body: Record<string, unknown> = { email: payload.email };
-  if (payload.name) {
-    body.name = payload.name;
-  }
-  if (payload.schoolId !== undefined && payload.schoolId !== null) {
-    body.school_id = payload.schoolId;
-  }
-
+/** Oturum sahibinin web'de girmesi için tek kullanımlık kod. Sunucu yalnız oturumdaki hesaba kod verir. */
+export async function requestBridgeCode(sessionToken: string): Promise<BridgeCodeResponse> {
   const response = await fetch(`${API_BASE}/api/auth/request-code`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+    body: '{}',
   });
   if (!response.ok) {
     const data = await parseJson(response).catch(() => ({}));
@@ -121,6 +109,8 @@ export async function verifyBridgeCode(payload: { code?: string; token?: string 
   if (!response.ok) {
     const data = await parseJson(response).catch(() => ({}));
     const detail = (data as any)?.detail ?? response.statusText;
+    if (response.status === 429) throw new Error('Çok fazla hatalı deneme yapıldı. 15 dakika sonra tekrar deneyin.');
+    if (detail === 'code-not-found') throw new Error('Kod hatalı ya da süresi dolmuş. Telefondan yeni kod alın.');
     throw new Error(typeof detail === 'string' ? detail : 'Dogrulama basarisiz');
   }
   return (await response.json()) as SessionInfo;
@@ -168,6 +158,7 @@ async function failure(response: Response, messages: Record<string, string>, fal
 const PASSWORD_LOGIN_ERRORS: Record<string, string> = {
   'invalid-credentials': 'E-posta veya şifre hatalı.',
   'no-school-memberships': 'Bu hesaba bağlı bir okul yok.',
+  'too-many-attempts': 'Çok fazla hatalı deneme yapıldı. 15 dakika sonra tekrar deneyin.',
 };
 
 /** E-posta + şifre girişi. Yalnız admin panelinden oluşturulan inceleme hesabı içindir. */

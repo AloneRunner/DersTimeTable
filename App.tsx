@@ -487,15 +487,9 @@ const App: React.FC = () => {
             return false;
         }
     });
-    const [bridgeEmail, setBridgeEmail] = useState<string>('');
-    const [bridgeName, setBridgeName] = useState<string>('');
-    const [bridgeSchoolId, setBridgeSchoolId] = useState<string>('');
     const [bridgeCodeInfo, setBridgeCodeInfo] = useState<{ code: string; expiresAt: string } | null>(null);
     const [bridgeLoading, setBridgeLoading] = useState<boolean>(false);
     const [bridgeError, setBridgeError] = useState<string | null>(null);
-    const [newSchoolName, setNewSchoolName] = useState<string>('');
-    const [newSchoolStatus, setNewSchoolStatus] = useState<string>('');
-    const [newSchoolLoading, setNewSchoolLoading] = useState<boolean>(false);
     const [webPortalStatus, setWebPortalStatus] = useState<string>('');
     const [activeSchoolId, setActiveSchoolId] = useState<number | null>(null);
     const isRemoteMode = Boolean(sessionToken && activeSchoolId);
@@ -1037,15 +1031,6 @@ const App: React.FC = () => {
         };
     }, [sessionToken, persistSessionToken, initialLocalWorkspace, replaceData]);
 
-    useEffect(() => {
-        if (sessionInfo?.user?.email && !bridgeEmail) {
-            setBridgeEmail(sessionInfo.user.email);
-        }
-        if (sessionInfo?.user?.name && !bridgeName) {
-            setBridgeName(sessionInfo.user.name || '');
-        }
-    }, [sessionInfo, bridgeEmail, bridgeName]);
-
     const handleAssignRandomRestDays = useCallback((teacherId: string, restCount: number) => {
         if (restCount <= 0) return;
         const teacher = data.teachers.find(t => t.id === teacherId);
@@ -1365,74 +1350,16 @@ const App: React.FC = () => {
         }
     }, []);
 
-    const handleCreateSchool = useCallback(async () => {
-        const name = newSchoolName.trim();
-        if (!name) {
-            setNewSchoolStatus('Okul adi gerekli');
-            return;
-        }
-        setNewSchoolLoading(true);
-        setNewSchoolStatus('');
-        try {
-            const response = await fetch(`${getApiBaseUrl()}/api/schools`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name }),
-            });
-            if (!response.ok) {
-                let message = response.statusText || 'Okul kaydedilemedi';
-                try {
-                    const data = await response.json();
-                    if (data && typeof data.detail === 'string') {
-                        message = data.detail;
-                    }
-                } catch {
-                    // ignore parse errors
-                }
-                throw new Error(message);
-            }
-            const body = await response.json();
-            if (body && body.id !== undefined) {
-                setBridgeSchoolId(String(body.id));
-                setNewSchoolStatus(`Okul kaydedildi. ID: ${body.id}`);
-            } else {
-                setNewSchoolStatus('Okul kaydedildi.');
-            }
-            setNewSchoolName('');
-        } catch (err) {
-            const message = err instanceof Error ? err.message : 'Okul kaydedilemedi';
-            setNewSchoolStatus(message);
-        } finally {
-            setNewSchoolLoading(false);
-        }
-    }, [newSchoolName]);
-
     const handleRequestBridgeCode = useCallback(async () => {
-        const email = bridgeEmail.trim().toLowerCase();
-        if (!email) {
-            setBridgeError('E-posta adresi gerekli');
+        if (!sessionToken) {
+            setBridgeError('Kod almak için önce giriş yapın.');
             return;
         }
         setBridgeLoading(true);
         setBridgeError(null);
         try {
-            const payload: { email: string; name?: string; schoolId?: number } = { email };
-            const nameTrimmed = bridgeName.trim();
-            if (nameTrimmed) {
-                payload.name = nameTrimmed;
-            }
-            const schoolTrimmed = bridgeSchoolId.trim();
-            if (schoolTrimmed) {
-                const parsedId = Number(schoolTrimmed);
-                if (!Number.isNaN(parsedId)) {
-                    payload.schoolId = parsedId;
-                }
-            }
-            const response = await requestBridgeCode(payload);
+            const response = await requestBridgeCode(sessionToken);
             setBridgeCodeInfo({ code: response.code, expiresAt: response.expires_at });
-            if (!bridgeName.trim() && response.user?.name) {
-                setBridgeName(response.user.name);
-            }
         } catch (err) {
             const message = err instanceof Error ? err.message : 'Kod oluşturma başarısız';
             setBridgeError(message);
@@ -1440,7 +1367,7 @@ const App: React.FC = () => {
         } finally {
             setBridgeLoading(false);
         }
-    }, [bridgeEmail, bridgeName, bridgeSchoolId]);
+    }, [sessionToken]);
     // Varsayilan cozum suresi. Onceden 150 saniyeydi: hic ayar yapmayan kullanici
     // dogrudan en uzun sureyle basliyordu. Imkansiz kurallarda cozucu sureyi sonuna
     // kadar kullandigi icin en pahali denemeler basarisiz olanlardi (deneme basina
@@ -1711,6 +1638,7 @@ const App: React.FC = () => {
 
     // forceRelax: hata kutusundaki "Blokları esneterek dene" düğmesinden gelir.
     // onClick olay nesnesi de ilk argüman olarak gelebildiği için === true aranır.
+    const provenImpossibleRef = useRef<string | null>(null);
     const handleGenerate = useCallback(async (forceRelax?: unknown, maxConsecOverride?: number) => {
         // Sunucunun deneme sonunda bildirdiği kalan süre. Ayrı sorgudan daha doğrudur:
         // veri parmak izine bağlı bütçeyi de içerir.
@@ -1718,6 +1646,21 @@ const App: React.FC = () => {
         const relaxBlocks = forceRelax === true || relaxBlocksIfNeeded;
         // Hata kutusundaki "sınırı artırıp dene" düğmesi state güncellenmeden çağırır.
         const maxConsecNow = typeof maxConsecOverride === 'number' ? maxConsecOverride : defaultMaxConsec;
+        // "Mümkün değil" bir kanıttır: hiçbir şey değişmeden tekrar basmak aynı cevabı
+        // verir ve süre bütçesini yakar (Aralık 2026: bir okul 28 kez art arda aldı).
+        // Süre dolmasında uygulanmaz; orada ikinci deneme gerçekten tutabilir.
+        const denemeImzasi = JSON.stringify([
+            data, schoolHours, maxConsecNow, relaxBlocks,
+            cpUseCustom, cpAllowSplit, cpGapLimit, cpDailyMaxOn, cpDailyMaxVal,
+        ]);
+        if (provenImpossibleRef.current === denemeImzasi) {
+            const yineDe = window.confirm([
+                'Az önce aynı veriyle denedik ve bu kurallarla mümkün olmadığı kesinleşti. O zamandan beri bir şey değişmedi.',
+                '',
+                'Önce ekrandaki kırmızı kutuda yazan engeli düzeltin. Yine de denemek istiyor musunuz? (Çözücü süreniz harcanır.)',
+            ].join(String.fromCharCode(10)));
+            if (!yineDe) return;
+        }
         // Ekranda kaydedilmemiş (ya da son kayıttan sonra değiştirilmiş) bir program
         // varsa sormadan silme. Bir kullanıcı "oluştura basınca komple program
         // değişiyor" diye yazdı (12 Kasım 2026); kaydetme düğmesi var ama fark
@@ -1888,6 +1831,10 @@ const App: React.FC = () => {
                         || ((result.stats.notes ?? []).some((n) => /^status=UNKNOWN$/i.test(n)) ? 'timeout' : undefined)),
             });
 
+            provenImpossibleRef.current = !result.schedule && !localFallbackNote
+                && (result.stats.notes ?? []).some((n) => /^status=INFEASIBLE$/i.test(n))
+                && !(result.stats.notes ?? []).some((n) => /^status=UNKNOWN$/i.test(n))
+                ? denemeImzasi : null;
             if (result.schedule) {
                 setSchedule(result.schedule);
             } else {
@@ -3874,45 +3821,6 @@ Ek süre istememin sebebi:
                                       </p>
                                   </div>
                                   <div className="grid grid-cols-1 gap-2">
-                                      <input
-                                          type="email"
-                                          value={bridgeEmail}
-                                          onChange={(e) => setBridgeEmail(e.target.value)}
-                                          placeholder="E-posta adresi"
-                                        className="rounded border border-slate-300 px-3 py-2 text-xs"
-                                    />
-                                    <input
-                                        type="text"
-                                        value={bridgeName}
-                                        onChange={(e) => setBridgeName(e.target.value)}
-                                        placeholder="Ad (opsiyonel)"
-                                        className="rounded border border-slate-300 px-3 py-2 text-xs"
-                                    />
-                                    <input
-                                        type="text"
-                                        value={bridgeSchoolId}
-                                          onChange={(e) => setBridgeSchoolId(e.target.value)}
-                                          placeholder="Okul ID (opsiyonel)"
-                                          className="rounded border border-slate-300 px-3 py-2 text-xs"
-                                      />
-                                      <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 space-y-2">
-                                          <span className="text-[11px] text-slate-600">Okulunuz yoksa buradan ekleyebilirsiniz.</span>
-                                          <input
-                                              type="text"
-                                              value={newSchoolName}
-                                              onChange={(e) => setNewSchoolName(e.target.value)}
-                                              placeholder="Yeni okul adi"
-                                              className="rounded border border-slate-300 px-3 py-2 text-xs"
-                                          />
-                                          <button
-                                              type="button"
-                                              onClick={handleCreateSchool}
-                                              disabled={newSchoolLoading}
-                                              className="rounded bg-slate-700 px-3 py-2 text-white text-xs font-medium shadow hover:bg-slate-800 disabled:opacity-60"
-                                          >
-                                              {newSchoolLoading ? 'Kaydediliyor...' : 'Okul kaydet'}
-                                          </button>
-                                      </div>
                                       <button
                                           type="button"
                                           onClick={handleRequestBridgeCode}
@@ -3922,7 +3830,6 @@ Ek süre istememin sebebi:
                                           {bridgeLoading ? 'Kod olusturuluyor...' : 'Kod olustur'}
                                       </button>
                                   </div>
-                                  {newSchoolStatus && <p className="text-[11px] text-slate-500">{newSchoolStatus}</p>}
                                   {webPortalStatus && <p className="text-[11px] text-sky-600">{webPortalStatus}</p>}
                                   {bridgeError && <p className="text-[11px] text-red-600">{bridgeError}</p>}
                                   {bridgeCodeInfo && (
@@ -3950,8 +3857,19 @@ Ek süre istememin sebebi:
                 {!validation.isValid && (
                     <div className="p-4 bg-yellow-50 text-yellow-800 border border-yellow-200 rounded-lg no-print space-y-2">
                         <h3 className="font-bold flex items-center gap-2"><WarningIcon className="w-5 h-5" />Veri Uyuşmazlıkları Tespit Edildi</h3>
+                        {validation.dayCapacityErrors.length > 0 && (
+                            <div className="rounded-lg border-2 border-red-300 bg-white p-3 text-red-900">
+                                <p className="text-base font-bold">Hocaları klonlayamıyoruz :)</p>
+                                <p className="mt-0.5 text-sm">Şu günlerde okulda yeterince öğretmen yok. Program bu haliyle kesinlikle oluşmaz:</p>
+                                <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm">
+                                    {validation.dayCapacityErrors.map((error) => <li key={error.id}>{error.message}</li>)}
+                                </ul>
+                            </div>
+                        )}
                         <ul className="list-disc list-inside text-sm pl-2 space-y-1">
-                            {validation.allErrors.map((error, index) => <li key={index}>{error.message}</li>)}
+                            {validation.allErrors
+                                .filter((error) => !validation.dayCapacityErrors.includes(error))
+                                .map((error, index) => <li key={index}>{error.message}</li>)}
                         </ul>
                         <p className="text-sm font-semibold pt-1">Program oluşturma butonu, tüm bu sorunlar çözülene kadar devre dışı bırakılmıştır.</p>
                     </div>
